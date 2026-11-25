@@ -730,11 +730,11 @@ export const WazuhHeader = React.memo(function WazuhHeader({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#535966]">Detection Engine:</span>
-                  <span className="font-mono font-medium">Wazuh Manager 4.14.8 (SIEM / FIM)</span>
+                  <span className="font-mono font-medium">Wazuh Manager 4.14.10 (SIEM / FIM)</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#535966]">Automation Core:</span>
-                  <span className="font-mono font-medium">n8n 2.42.5 Workflow Engine</span>
+                  <span className="font-mono font-medium">n8n 2.48.8 Workflow Engine</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#535966]">Backend Monitor:</span>

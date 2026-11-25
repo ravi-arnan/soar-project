@@ -30,7 +30,7 @@ Quick-start guide for deploying the **Agentic-Driven Open-Source SOAR** stack (`
    ```bash
    bash deploy/setup-server.sh
    ```
-   This checks Docker prerequisites, generates missing certs/keys, launches the Wazuh (`v4.14.8`) and core SOAR Compose stacks, and syncs n8n workflows via [`deploy/n8n-setup.py`](../../deploy/n8n-setup.py).
+   This checks Docker prerequisites, generates missing certs/keys, launches the Wazuh (`v4.14.10`) and core SOAR Compose stacks, and syncs n8n workflows via [`deploy/n8n-setup.py`](../../deploy/n8n-setup.py).
 
    > **Note for NixOS hosts**: Add `networking.firewall.trustedInterfaces = [ "docker0" "br-+" ];` in `/etc/nixos/configuration.nix` so Docker containers can communicate across compose bridges.
 

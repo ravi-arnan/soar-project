@@ -43,13 +43,13 @@ function buildUniversalCommands(
     },
     'macos-pkg': {
       label: 'macOS Official Wazuh PKG (arm64 / Intel)',
-      code: `ARCH=$(uname -m | sed 's/x86_64/intel64/') && curl -so wazuh-agent.pkg "https://packages.wazuh.com/4.x/macos/wazuh-agent-4.14.8-1.\${ARCH}.pkg" && echo "WAZUH_MANAGER='${host}'" | sudo tee /tmp/wazuh_envs && sudo installer -pkg wazuh-agent.pkg -target / && sudo /Library/Ossec/bin/wazuh-control start`,
+      code: `ARCH=$(uname -m | sed 's/x86_64/intel64/') && curl -so wazuh-agent.pkg "https://packages.wazuh.com/4.x/macos/wazuh-agent-4.14.10-1.\${ARCH}.pkg" && echo "WAZUH_MANAGER='${host}'" | sudo tee /tmp/wazuh_envs && sudo installer -pkg wazuh-agent.pkg -target / && sudo /Library/Ossec/bin/wazuh-control start`,
       verify: 'sudo /Library/Ossec/bin/wazuh-control status',
       note: 'Alternatif Wazuh Agent resmi untuk macOS.',
     },
     'windows-msi': {
       label: 'Windows Official Wazuh MSI',
-      code: `Invoke-WebRequest -Uri https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.8-1.msi -OutFile $env:TEMP\\wazuh-agent.msi; msiexec.exe /i $env:TEMP\\wazuh-agent.msi /q WAZUH_MANAGER="${host}"; NET START WazuhSvc`,
+      code: `Invoke-WebRequest -Uri https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.10-1.msi -OutFile $env:TEMP\\wazuh-agent.msi; msiexec.exe /i $env:TEMP\\wazuh-agent.msi /q WAZUH_MANAGER="${host}"; NET START WazuhSvc`,
       verify: 'Get-Service WazuhSvc',
       note: 'Alternatif Wazuh Agent resmi untuk Windows Server dan workstation.',
     },
@@ -81,13 +81,13 @@ function buildUniversalUpdateCommands(): Record<
     },
     'macos-pkg': {
       label: 'macOS Official Wazuh PKG (arm64 / Intel)',
-      code: `ARCH=$(uname -m | sed 's/x86_64/intel64/') && curl -so wazuh-agent.pkg "https://packages.wazuh.com/4.x/macos/wazuh-agent-4.14.8-1.\${ARCH}.pkg" && sudo installer -pkg wazuh-agent.pkg -target / && sudo /Library/Ossec/bin/wazuh-control restart`,
+      code: `ARCH=$(uname -m | sed 's/x86_64/intel64/') && curl -so wazuh-agent.pkg "https://packages.wazuh.com/4.x/macos/wazuh-agent-4.14.10-1.\${ARCH}.pkg" && sudo installer -pkg wazuh-agent.pkg -target / && sudo /Library/Ossec/bin/wazuh-control restart`,
       verify: 'sudo /Library/Ossec/bin/wazuh-control status',
       note: 'Memperbarui paket PKG Wazuh Agent resmi di macOS.',
     },
     'windows-msi': {
       label: 'Windows Official Wazuh MSI',
-      code: `Invoke-WebRequest -Uri https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.8-1.msi -OutFile $env:TEMP\\wazuh-agent.msi; msiexec.exe /i $env:TEMP\\wazuh-agent.msi /qn REINSTALL=ALL REINSTALLMODE=vomus; Restart-Service WazuhSvc`,
+      code: `Invoke-WebRequest -Uri https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.10-1.msi -OutFile $env:TEMP\\wazuh-agent.msi; msiexec.exe /i $env:TEMP\\wazuh-agent.msi /qn REINSTALL=ALL REINSTALLMODE=vomus; Restart-Service WazuhSvc`,
       verify: 'Get-Service WazuhSvc',
       note: 'Memperbarui instalasi MSI Wazuh Agent resmi di Windows.',
     },

@@ -13,7 +13,7 @@
 #      Sisanya (encryption key, hash Caddy) digenerate otomatis.
 #      VirusTotal key TIDAK lewat .env — diambil di Step 7 oleh n8n-setup.py
 #      (dari VT_API_KEY env / prompt) langsung jadi credential n8n.
-#   3. Clone wazuh-docker v4.10.5 + generate sertifikat indexer (kalau belum ada)
+#   3. Clone wazuh-docker v4.14.10 + generate sertifikat indexer (kalau belum ada)
 #   4. docker compose up Wazuh stack (manager/indexer/dashboard) + tunggu sehat
 #   5. docker compose up stack inti (n8n + tg-callback-poller + health-monitor + fleet-monitor)
 #   6. Deploy integrasi ke Wazuh manager via Ansible (kalau ada) — kalau tidak,
@@ -39,7 +39,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 WAZUH_DIR="$REPO_ROOT/wazuh-docker"
-WAZUH_VERSION="v4.14.8"
+WAZUH_VERSION="v4.14.10"
 ENV_FILE="$REPO_ROOT/.env"
 ASSUME_YES=0
 SKIP_WAZUH=0

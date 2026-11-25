@@ -44,7 +44,7 @@ services:
     depends_on: [n8n, dashboard]
 
   n8n:
-    image: n8nio/n8n:2.42.5
+    image: n8nio/n8n:2.48.8
     container_name: n8n
     restart: unless-stopped
     <<: *default-security

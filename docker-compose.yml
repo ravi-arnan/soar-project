@@ -6,7 +6,7 @@ x-logging: &default-logging
 
 services:
   n8n:
-    image: n8nio/n8n:2.42.5
+    image: n8nio/n8n:2.48.8
     dns:
       - 8.8.8.8
       - 1.1.1.1
