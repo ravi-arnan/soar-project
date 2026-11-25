@@ -751,6 +751,60 @@ fn build_command_ack_payload(
     })
 }
 
+fn should_retry_ack_status(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
+}
+
+async fn send_command_ack_with_retry(
+    client: &reqwest::Client,
+    base: &str,
+    poll_token: &str,
+    cmd_id: &str,
+    agent_id: &str,
+    ok: bool,
+    output: &str,
+    backoff_base: Duration,
+) -> bool {
+    let url = format!("{}/api/commands/ack", base.trim_end_matches('/'));
+    let payload = build_command_ack_payload(cmd_id, agent_id, ok, output);
+    const MAX_ATTEMPTS: usize = 3;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match client
+            .post(&url)
+            .bearer_auth(poll_token)
+            .json(&payload)
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    info!(cmd_id = %cmd_id, ok = ok, "ACK command terkirim");
+                    return true;
+                }
+                let body = resp.text().await.unwrap_or_default();
+                let body_preview: String = body.chars().take(200).collect();
+                if should_retry_ack_status(status) && attempt < MAX_ATTEMPTS {
+                    warn!(status = %status, cmd_id = %cmd_id, attempt, "ACK command sementara gagal, retry");
+                } else {
+                    warn!(status = %status, body = %body_preview, cmd_id = %cmd_id, "server menolak ACK command");
+                    return false;
+                }
+            }
+            Err(e) => {
+                if attempt < MAX_ATTEMPTS {
+                    warn!(error = %e, cmd_id = %cmd_id, attempt, "kirim ACK command gagal, retry");
+                } else {
+                    warn!(error = %e, cmd_id = %cmd_id, "kirim ACK command gagal");
+                    return false;
+                }
+            }
+        }
+        tokio::time::sleep(backoff_base * attempt as u32).await;
+    }
+    false
+}
+
 async fn send_command_ack(
     client: &reqwest::Client,
     base: &str,
@@ -760,17 +814,17 @@ async fn send_command_ack(
     ok: bool,
     output: &str,
 ) {
-    let url = format!("{}/api/commands/ack", base.trim_end_matches('/'));
-    let payload = build_command_ack_payload(cmd_id, agent_id, ok, output);
-    if let Err(e) = client
-        .post(&url)
-        .bearer_auth(poll_token)
-        .json(&payload)
-        .send()
-        .await
-    {
-        warn!(error = %e, cmd_id = %cmd_id, "kirim ACK command gagal");
-    }
+    let _ = send_command_ack_with_retry(
+        client,
+        base,
+        poll_token,
+        cmd_id,
+        agent_id,
+        ok,
+        output,
+        Duration::from_secs(1),
+    )
+    .await;
 }
 
 #[tokio::main]
@@ -2374,5 +2428,48 @@ mod tests {
         let paths = discover_default_watch_paths("/root");
         assert!(paths.iter().any(|p| p.ends_with("Downloads")));
         assert!(paths.iter().any(|p| p.ends_with("Desktop")));
+    }
+
+    #[tokio::test]
+    async fn send_command_ack_retries_transient_error_and_checks_status() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            for idx in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                captured.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let resp = if idx == 0 {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+                };
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            captured
+        });
+
+        let client = reqwest::Client::new();
+        let ok = send_command_ack_with_retry(
+            &client,
+            &format!("http://{addr}"),
+            "poll-tok-009",
+            "cmd_retry123",
+            "009",
+            true,
+            "quarantined",
+            Duration::from_millis(10),
+        )
+        .await;
+        assert!(ok, "ACK harus berhasil setelah retry 503 -> 200");
+        let reqs = server.await.unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[1].contains("POST /api/commands/ack HTTP/1.1"));
+        assert!(reqs[1].contains("authorization: Bearer poll-tok-009") || reqs[1].contains("Authorization: Bearer poll-tok-009"));
+        assert!(reqs[1].contains("\"cmd_retry123\""));
     }
 }

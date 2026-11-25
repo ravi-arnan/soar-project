@@ -321,6 +321,96 @@ class AiNodeTest(unittest.TestCase):
         self.assertNotIn("max_tokens", out["bodies"][0])
         self.assertEqual(out["r"]["ai_response"], "OK")
 
+    def test_runtime_config_ai_config_alias_and_gemini_provider(self):
+        out = run_js(
+            r"""
+(async () => {
+  const urls = [];
+  const helpers = { httpRequest: async (opts) => {
+    urls.push(opts.url);
+    if (opts.url.includes('/api/settings/runtime-config')) {
+      return {
+        ai_config: {
+          enabled: true,
+          provider: 'gemini',
+          model: 'gemini-2.5-flash',
+          api_key: 'gem-key',
+          fallback_enabled: false,
+        },
+      };
+    }
+    return { candidates: [{ content: { parts: [{ text: 'Analisis **Gemini** alias OK.' }] } }] };
+  }};
+  const r = (await callNode(CODE.ai, __BASE__, {}, helpers, { FLEET_COMMAND_TOKEN: 'tok' }))[0].json;
+  console.log(JSON.stringify({ r, urls }));
+})();
+""".replace("__BASE__", json.dumps(self.BASE))
+        )
+        self.assertEqual(len(out["urls"]), 2)
+        self.assertIn("generativelanguage.googleapis.com", out["urls"][1])
+        self.assertEqual(out["r"]["ai_response"], "Analisis Gemini alias OK.")
+        self.assertEqual(out["r"]["llm_model"], "gemini:2.5-flash")
+
+    def test_deteksi_malware_json_synced_with_patches(self):
+        log_spec = importlib.util.spec_from_file_location(
+            "patch_log_fleet", Path(__file__).with_name("patch-n8n-log-fleet.py")
+        )
+        log_mod = importlib.util.module_from_spec(log_spec)
+        log_spec.loader.exec_module(log_mod)
+        wf = json.loads(
+            (Path(__file__).resolve().parent.parent / "n8n-workflows" / "deteksi-malware.json").read_text(encoding="utf-8")
+        )
+        ai_node = next(n for n in wf["nodes"] if n.get("name") == MODULE.AI_NAME)
+        log_node = next(n for n in wf["nodes"] if n.get("name") == log_mod.NODE_NAME)
+        self.assertEqual(ai_node["parameters"]["jsCode"], MODULE.AI_JSCODE)
+        self.assertEqual(log_node["parameters"]["jsonBody"], log_mod.LOG_JSON_BODY)
+
+        expr = log_mod.LOG_JSON_BODY[3:-2]
+        prog = r"""
+(() => {
+  const nodes = {
+    'AI Generate': { ai_response: 'File berbahaya terkarantina.' },
+    'Build Payload': { alert_title: 'INDIKASI MALWARE' },
+  };
+  const $ = (name) => {
+    if (!(name in nodes)) throw new Error('missing ' + name);
+    return { first: () => ({ json: nodes[name] }) };
+  };
+  const $json = {
+    agent_name: 'nixbox',
+    agent_id: '009',
+    filepath: '/home/ravi/Downloads/evil.exe',
+    hash: 'abc123',
+    severity: 'HIGH',
+    policy_tier: 'auto-high',
+    policy_reason: 'indikator kuat',
+    decision: 'malicious',
+    rule_level: 8,
+  };
+  const highPayload = JSON.parse((new Function('$json', '$', 'return (' + __EXPR__ + ')'))($json, $));
+  const $silent = (name) => { throw new Error('not executed'); };
+  const lowPayload = JSON.parse((new Function('$json', '$', 'return (' + __EXPR__ + ')'))({
+    agent_name: 'nixbox',
+    agent_id: '009',
+    filepath: '/home/ravi/Downloads/photo.jpg',
+    hash: 'def456',
+    severity: 'INFO',
+    policy_tier: 'observe',
+    policy_reason: 'tanpa indikator malware: dicatat untuk observasi',
+    decision: 'no-indicator',
+  }, $silent));
+  console.log(JSON.stringify({ highPayload, lowPayload }));
+})();
+""".replace("__EXPR__", json.dumps(expr))
+        proc = subprocess.run(["node", "-e", prog], capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout.strip())
+        self.assertEqual(res["highPayload"]["verdict"], "MALICIOUS")
+        self.assertEqual(res["highPayload"]["ai"], "File berbahaya terkarantina.")
+        self.assertEqual(res["highPayload"]["rule_desc"], "INDIKASI MALWARE")
+        self.assertEqual(res["lowPayload"]["verdict"], "BENIGN")
+        self.assertIn("tanpa indikator", res["lowPayload"]["ai"])
+
 
 class TemplateTest(unittest.TestCase):
     def test_normal_lengkap(self):

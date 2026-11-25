@@ -4294,6 +4294,9 @@ class Handler(BaseHTTPRequestHandler):
                     "ai": j.get("ai", ""),
                     "url": j.get("url", ""),
                     "verdict": j.get("verdict", ""),
+                    "rule_id": str(j.get("rule_id") or ""),
+                    "rule_level": j.get("rule_level"),
+                    "rule_desc": str(j.get("rule_desc") or ""),
                     "size": str(j.get("size") or sc.get("size_after") or sc.get("size") or ""),
                     "perm": str(j.get("perm") or sc.get("perm_after") or sc.get("perm") or ""),
                     "uname": str(j.get("uname") or sc.get("uname_after") or sc.get("uname") or ""),
@@ -4309,7 +4312,7 @@ class Handler(BaseHTTPRequestHandler):
                     EVENTS.append(ev)
                     del EVENTS[:-EVENTS_MAX]
                 _event_store_insert(ev)
-                self._json(200, {"status": "ok"})
+                self._json(200, {"status": "ok", "id": ev["id"]})
             except Exception as e:
                 self._json(400, {"error": str(e)})
         elif parsed.path == "/api/seen":

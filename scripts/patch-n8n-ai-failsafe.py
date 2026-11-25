@@ -50,7 +50,7 @@ import urllib.request
 
 BACKUP_DIR = os.path.join(os.path.dirname(__file__), "..", "backups")
 WORKFLOW_ID_DEFAULT = "1MVcpL7ZKfBhR2tc"
-MARKER = "patch:aifailsafe:v7"
+MARKER = "patch:aifailsafe:v8"
 
 AI_NAME = "AI Generate"
 TG_NAME = "Send Telegram Alert"
@@ -74,7 +74,7 @@ const cleanText = (t) => String(t || '')
 
 const envKeyFor = (prov) => {
   const p = String(prov || '').toLowerCase();
-  if (p === 'google') return $env.GEMINI_API_KEY || '';
+  if (p === 'google' || p === 'gemini') return $env.GEMINI_API_KEY || '';
   if (p === 'openai') return $env.OPENAI_API_KEY || '';
   if (p === 'anthropic') return $env.ANTHROPIC_API_KEY || '';
   if (p === 'pollinations') return $env.POLLINATIONS_API_KEY || '';
@@ -85,7 +85,7 @@ const envKeyFor = (prov) => {
 const envMissingMsg = (prov) => {
   const p = String(prov || '').toLowerCase();
   if (p === 'pollinations') return 'POLLINATIONS_API_KEY belum di-set';
-  if (p === 'google') return 'GEMINI_API_KEY belum di-set';
+  if (p === 'google' || p === 'gemini') return 'GEMINI_API_KEY belum di-set';
   if (p === 'openai') return 'OPENAI_API_KEY belum di-set';
   if (p === 'anthropic') return 'ANTHROPIC_API_KEY belum di-set';
   if (p === 'experiential') return 'EXPERIENTIAL_API_KEY belum di-set';
@@ -103,7 +103,7 @@ if (fleetToken) {
       headers: { 'Authorization': 'Bearer ' + fleetToken, 'Accept': 'application/json' },
       timeout: 3000,
     });
-    if (cfg && cfg.ai) runtimeAi = cfg.ai;
+    if (cfg && (cfg.ai || cfg.ai_config)) runtimeAi = cfg.ai || cfg.ai_config;
   } catch (e) {
     // Fail-open ke konfigurasi env default
   }
@@ -142,7 +142,7 @@ const callProvider = async (cfg) => {
   if (!key && prov !== 'custom') {
     throw new Error(envMissingMsg(prov));
   }
-  if (prov === 'google') {
+  if (prov === 'google' || prov === 'gemini') {
     const model = cfg.model || 'gemini-2.5-flash';
     const body = {
       contents: [{ parts: [{ text: prompt }] }],
@@ -251,7 +251,7 @@ for (const cfg of attempts) {
 }
 
 return [{ json: { ...$json, ai_response: clean || FALLBACK, llm_error: clean ? null : errMsg, llm_model: usedModel || 'gagal' } }];
-// patch:aifailsafe:v7"""
+// patch:aifailsafe:v8"""
 
 # Lapis 2: template Telegram ambil field terstruktur dari 'Build Payload'
 # (bukan $json), plus fallback `?? ''`. Field AI tetap dari $json output

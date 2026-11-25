@@ -34,6 +34,37 @@ TARGET_NODE = "Cek Ancaman"  # tetangga yang sudah ada, biar cabang baru sejajar
 FLEET_URL = "http://host.docker.internal:8080/webhook-log"
 
 
+LOG_JSON_BODY = (
+    "={{ (() => {"
+    " const sev = String($json.severity || 'INFO').toUpperCase();"
+    " const tier = String($json.policy_tier || '');"
+    " const dec = String($json.decision || '');"
+    " let verdict = 'BENIGN';"
+    " if ($json.is_system_file || dec === 'unverified' || $json.vt_unverified) { verdict = 'NEEDS_REVIEW'; }"
+    " else if (tier === 'hitl-chain' || tier === 'hitl-chain-critical' || tier === 'hitl-review' || sev === 'MEDIUM') { verdict = 'SUSPICIOUS'; }"
+    " else if (sev === 'CRITICAL' || sev === 'HIGH') { verdict = 'MALICIOUS'; }"
+    " let aiText = '';"
+    " try { aiText = String($('AI Generate').first().json.ai_response || '').trim(); } catch (e) {}"
+    " if (!aiText) { aiText = String($json.policy_reason || '').trim(); }"
+    " let ruleDesc = String($json.rule_description || '').trim();"
+    " if (!ruleDesc) { try { ruleDesc = String($('Build Payload').first().json.alert_title || '').trim(); } catch (e) {} }"
+    " return JSON.stringify({"
+    "agent: $json.agent_name,"
+    "agent_id: $json.agent_id,"
+    "path: $json.filepath,"
+    "hash: $json.hash || '',"
+    "severity: $json.severity,"
+    "status: 'detected',"
+    "verdict: verdict,"
+    "ai: aiText,"
+    "rule_id: $json.rule_id || '',"
+    "rule_level: $json.rule_level ?? null,"
+    "rule_desc: ruleDesc"
+    "});"
+    "})() }}"
+)
+
+
 def build_node() -> dict:
     return {
         "parameters": {
@@ -41,19 +72,18 @@ def build_node() -> dict:
             "url": FLEET_URL,
             "sendBody": True,
             "specifyBody": "json",
-            "jsonBody": (
-                "={{ JSON.stringify({"
-                "agent: $json.agent_name,"
-                "agent_id: $json.agent_id,"
-                "path: $json.filepath,"
-                "hash: $json.hash || '',"
-                "severity: $json.severity,"
-                "status: 'detected',"
-                "ai: ''"
-                "}) }}"
-            ),
+            "jsonBody": LOG_JSON_BODY,
             "options": {
                 "timeout": 5000,
+            },
+            "sendHeaders": True,
+            "headerParameters": {
+                "parameters": [
+                    {
+                        "name": "Authorization",
+                        "value": "=Bearer {{ $env.FLEET_COMMAND_TOKEN }}",
+                    }
+                ]
             },
         },
         "id": NODE_ID,

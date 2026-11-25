@@ -200,7 +200,48 @@ class CommandApiTests(_ApiTestCase):
 
         self.assertEqual(first[0], 200)
         self.assertEqual(second[0], 200)
+        self.assertTrue(first[2].get("id"))
         self.assertNotEqual(first_event["id"], second_event["id"])
+
+    def test_webhook_log_persists_ai_verdict_and_rule_fields(self):
+        payload = {
+            "agent": "nixbox",
+            "agent_id": "009",
+            "path": "/home/ravi/Downloads/trojan.exe",
+            "hash": "60a62374" + "0" * 56,
+            "severity": "HIGH",
+            "status": "detected",
+            "verdict": "MALICIOUS",
+            "ai": "Trojan terdeteksi 16/71 oleh VirusTotal, segera karantina.",
+            "rule_id": "100003",
+            "rule_level": 8,
+            "rule_desc": "Double extension executable",
+        }
+        status, _, body = self.request(
+            "POST", "/webhook-log", payload, fleet_monitor.FLEET_COMMAND_TOKEN
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(body.get("id"))
+        ev = fleet_monitor.EVENTS[-1]
+        self.assertEqual(ev["verdict"], "MALICIOUS")
+        self.assertEqual(ev["ai"], payload["ai"])
+        self.assertEqual(ev["rule_id"], "100003")
+        self.assertEqual(ev["rule_level"], 8)
+        self.assertEqual(ev["rule_desc"], "Double extension executable")
+        conn = fleet_monitor._db()
+        try:
+            row = conn.execute(
+                "SELECT ai, verdict, rule_id, rule_level, rule_desc FROM events WHERE id = ?",
+                (body["id"],),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["ai"], payload["ai"])
+        self.assertEqual(row["verdict"], "MALICIOUS")
+        self.assertEqual(row["rule_id"], "100003")
+        self.assertEqual(row["rule_level"], 8)
+        self.assertEqual(row["rule_desc"], "Double extension executable")
 
     def test_post_rejects_unregistered_agent(self):
         status, _, _ = self.request(
