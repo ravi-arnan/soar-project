@@ -11,6 +11,7 @@ docs/
   demo/          kartu demo & contekan
   panduan/       panduan diagram, deployment, MCP AI agent, runbook upgrade
   agen-ringan/   spesifikasi & roadmap agen Rust (soar-agent v0.3.0 / SOAR v1.1)
+  insiden/       laporan insiden nyata & analisis reverse engineering malware
   diagrams/      sumber & hasil diagram
   screenshots/   tangkapan layar
   playbooks/     playbook RAG (anti-halusinasi)
@@ -59,5 +60,10 @@ docs/
 | Dokumen | Isi |
 |---|---|
 | `AGENT-RINGAN.md`, `ROADMAP-AGEN-RINGAN.md` | Spesifikasi & roadmap agen ringan |
+
+## insiden/
+| Dokumen | Isi |
+|---|---|
+| `2026-11-22-trojan-yogi-nixbox.md` | Laporan insiden nyata & reverse engineering 4-layer `trojan.yogi/gencirc` di `nixbox` |
 
 > Status pekerjaan menonjol: `../ROADMAP.md`. Jejak sesi: `../HANDOFF.md`.

@@ -8,8 +8,8 @@
 [![Release](https://img.shields.io/badge/release-v1.1.0-006BB4)](https://github.com/ravi-arnan/soar-project/releases/tag/v1.1.0)
 [![CI](https://github.com/ravi-arnan/soar-project/actions/workflows/ci.yml/badge.svg)](https://github.com/ravi-arnan/soar-project/actions/workflows/ci.yml)
 [![Architecture](https://img.shields.io/badge/architecture-Agentic_SOAR-006BB4)](#core-focus-agentic-driven-soar)
-[![Wazuh](https://img.shields.io/badge/Wazuh-4.14.8-005792)](https://wazuh.com)
-[![n8n](https://img.shields.io/badge/n8n-2.42.5-EA4B71?logo=n8n&logoColor=white)](https://n8n.io)
+[![Wazuh](https://img.shields.io/badge/Wazuh-4.14.10-005792)](https://wazuh.com)
+[![n8n](https://img.shields.io/badge/n8n-2.48.8-EA4B71?logo=n8n&logoColor=white)](https://n8n.io)
 [![Agent](https://img.shields.io/badge/soar--agent-Rust-000000?logo=rust&logoColor=white)](agent-rs/)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC_2.0-017D73)](scripts/soar_mcp_server.py)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://www.docker.com)
@@ -76,7 +76,7 @@ To avoid operational overlap across the SOC workflow, the three primary investig
 | **Threat Intel** | IoC reputation & AI reasoning | Inspect AI verdict (`MALICIOUS`, `SUSPICIOUS`, `BENIGN`), active model reasoning, **MITRE ATT&CK** mapping, mitigation guidance, and OSINT pivots/quarantine controls for non-`INFO` artifacts. |
 | **Integrity monitoring (FIM)** | Per-file inventory & host forensics | Audit monitored files by path with full metadata (`User`, `Group`, `Size`, `Inode`, `MD5`, `SHA1`, `SHA256`, `Permissions`), per-file change history, and Syscheck baseline assessment. |
 
-Additional modules: **Overview Hub**, **Agents Management & Detail** (with per-agent **Command Execution ACK History** and **Poll Token Rotation / Revocation**), **Deploy agent** (and public `/install` portal with SHA-256 verification and one-time `claim_secret` pickup), **MITRE ATT&CK Matrix** (live 30-day rule telemetry), **Network map**, **Users (RBAC)**, **API Keys (Step-Up 2FA + AI Agent Setup Prompt)**, **Settings (AI Engine, Threat Intel Policy, Persistent Command Queue, and SHA-256 Hash-Chained Audit Trail)**, **Alert Triage Lifecycle** (`new`, `investigating`, `contained`, `false_positive`, `resolved`), **Web Dashboard HITL Approval Queue**, and **URL Deep-Linking**.
+Additional modules: **Overview Hub**, **Agents Management & Detail** (with host risk indicators, per-agent **Command Execution ACK History**, and **Poll Token Rotation / Revocation**), **Deploy agent** (and public `/install` portal with SHA-256 verification and one-time `claim_secret` pickup), **MITRE ATT&CK Matrix** (live 30-day rule telemetry), **Network map** (with host risk indicators), **Users (RBAC)**, **API Keys (Step-Up 2FA + AI Agent Setup Prompt)**, **Settings (AI Engine with auto-persisted Saved API Keys, per-key diagnostics & OpenAI `max_completion_tokens` compatibility, Threat Intel Policy, Persistent Command Queue, and SHA-256 Hash-Chained Audit Trail)**, **Alert Triage Lifecycle** (`new`, `investigating`, `contained`, `false_positive`, `resolved`), **Web Dashboard HITL Approval Queue**, and **URL Deep-Linking**.
 
 ---
 
@@ -84,8 +84,8 @@ Additional modules: **Overview Hub**, **Agents Management & Detail** (with per-a
 
 | Component | Role | Baseline |
 |-----------|------|----------|
-| **Wazuh Manager & Indexer** | SIEM, process-chain rule correlation, OpenSearch storage, Active Response | 4.14.8 |
-| **n8n** | Webhook playbook orchestration and workflow automation | 2.42.5 |
+| **Wazuh Manager & Indexer** | SIEM, process-chain rule correlation, OpenSearch storage, Active Response | 4.14.10 |
+| **n8n** | Webhook playbook orchestration and workflow automation | 2.48.8 |
 | **soar-agent** | Lightweight endpoint agent: FIM, SHA-256, quarantine, restore, scan | Rust (`agent-rs/`) |
 | **fleet-monitor** | Control plane API, SQLite history, VT/OSINT cache, RBAC & M2M keys | Python 3.12 stdlib |
 | **dashboard** | Wazuh-style Web UI, `/install` portal, auth & RBAC API proxy | Next.js 16 (App Router) |
@@ -190,6 +190,7 @@ English guides live in [`docs/en/`](docs/en/), while extended academic evaluatio
 | [`docs/ilmiah/PERBANDINGAN-PENELITIAN.md`](docs/ilmiah/PERBANDINGAN-PENELITIAN.md) | Indonesian | Literature and open-source SOAR feature matrix (15 reference systems) |
 | [`docs/ilmiah/MITRE-ATTACK-MAPPING.md`](docs/ilmiah/MITRE-ATTACK-MAPPING.md) | Indonesian | Playbook and Wazuh/Sysmon rule mapping to MITRE ATT&CK v15.1 |
 | [`docs/panduan/PANDUAN-AI-AGENT-MCP.md`](docs/panduan/PANDUAN-AI-AGENT-MCP.md) | Indonesian | Connecting external AI agents via `scripts/soar_mcp_server.py` |
+| [`docs/insiden/2026-11-22-trojan-yogi-nixbox.md`](docs/insiden/2026-11-22-trojan-yogi-nixbox.md) | Indonesian | Real-world `trojan.yogi/gencirc` containment & 4-layer static RE report |
 
 ---
 
@@ -219,10 +220,10 @@ soar-project/
 ## Local Verification & Tests
 
 ```bash
-# Dashboard unit tests (28/28), ESLint, TypeScript check, and Next.js production build
+# Dashboard unit tests (30/30), ESLint, TypeScript check, and Next.js production build
 npm --prefix dashboard run check
 
-# Full Python Backend, SOC Ops, MCP, AR & Setup test suites (211/211)
+# Full Python Backend, SOC Ops, MCP, AR & Setup test suites (217/217 in scripts, 7/7 in deploy)
 python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 -m unittest discover -s deploy -p 'test_*.py'
 
