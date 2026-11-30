@@ -3919,7 +3919,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with _fleet_locks.COMMANDS_LOCK:
                 cmds = COMMANDS.pop(aid, [])
-            _fleet_soc.mark_commands_delivered(_db, aid, cmds)
+            if cmds:
+                _fleet_soc.mark_commands_delivered(_db, aid, cmds)
             self._json(200, {"commands": cmds})
         elif parsed.path == "/api/commands/history":
             ok, _ = self._require_command_or_scope("read:fleet")

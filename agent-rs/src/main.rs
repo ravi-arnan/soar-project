@@ -8,9 +8,10 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use sysinfo::System;
+use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
 #[derive(Parser, Debug, Clone)]
@@ -47,6 +48,11 @@ struct Args {
 
     #[arg(long, default_value = "60")]
     heartbeat_secs: u64,
+
+    /// Interval polling command queue (detik). Dipisah dari heartbeat agar
+    /// perintah karantina cepat dieksekusi (memangkas race window user klik).
+    #[arg(long, default_value = "5")]
+    command_poll_secs: u64,
 
     /// Interval scan terjadwal (detik). 0 = mati. FIM hanya melihat event
     /// baru, jadi file lama / file yang masuk saat agent mati tidak pernah
@@ -998,13 +1004,11 @@ async fn main() -> Result<()> {
         .timeout(Duration::from_secs(120))
         .build()?;
 
-    // Heartbeat ke fleet-monitor (custom monitoring 100 PC, desain Wazuh, arahan dospem)
-    // ponytail: satu task tokio, interval 60s, best-effort (jangan crash kalau fleet down)
+    // Heartbeat metrik ke fleet-monitor (interval 60s, best-effort)
     let fleet_url = args.fleet_url.clone();
     let hb_id = args.agent_id.clone();
     let hb_name = args.agent_name.clone();
-    let hb_interval = args.heartbeat_secs;
-    let hb_scan_client = scan_client.clone();
+    let hb_interval = args.heartbeat_secs.max(5);
     let hb_poll_token = fleet_poll_token.clone();
     let hb_watch_paths: Vec<String> = watch_paths
         .iter()
@@ -1029,15 +1033,10 @@ async fn main() -> Result<()> {
                 "linux"
             };
 
-            // ponytail: sysinfo 0.30 cross-platform (Linux + Windows).
-            // refresh tiap heartbeat 60 dtk; cpu_usage butuh 2x refresh
-            // berurutan jadi tick pertama 0 (server skip 0, tick berikut nyata).
             sys.refresh_cpu();
             sys.refresh_memory();
 
             let cpu_pct = sys.global_cpu_info().cpu_usage();
-
-            // sysinfo 0.30 total_memory() = bytes -> GB
             let ram_total_gb = sys.total_memory() as f64 / 1_073_741_824.0;
             let ram_used_gb = sys.used_memory() as f64 / 1_073_741_824.0;
 
@@ -1065,125 +1064,51 @@ async fn main() -> Result<()> {
             } else {
                 info!(fleet_url = %fleet_url, "heartbeat fleet ok");
             }
-            // ponytail: command queue di-poll bareng heartbeat (keluar-saja,
-            // aman NAT, tanpa port inbound baru). Perintah dari tombol
-            // dashboard dieksekusi lokal di sini.
-            let base = fleet_url
-                .trim_end_matches("/api/heartbeat")
-                .trim_end_matches('/');
-            let commands_url = format!("{}/api/commands?agent_id={}", base, hb_id);
-            match client
-                .get(&commands_url)
-                .bearer_auth(poll_token.as_str())
-                .send()
-                .await
-            {
-                Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
-                    warn!("poll commands ditolak: token agent tidak valid")
-                }
-                Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
-                    Ok(v) => {
-                        if let Some(cmds) = v.get("commands").and_then(|c| c.as_array()) {
-                            for cmd in cmds {
-                                let cmd_id = cmd.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
-                                let action = cmd.get("action").and_then(|a| a.as_str()).unwrap_or("");
-                                let target = cmd.get("target").and_then(|t| t.as_str()).unwrap_or("");
-                                if target.is_empty() {
-                                    continue;
-                                }
-                                if action == "quarantine" || action == "scan" || action == "restore" || action == "unquarantine" {
-                                    let mut roots = command_roots.clone();
-                                    roots.extend(command_mounts.lock().unwrap().iter().cloned());
-                                    if !command_target_allowed(Path::new(target), &roots, action) {
-                                        let msg = "target command ditolak (bukan absolut / traversal / di luar watch root)";
-                                        warn!(action = %action, target = %target, "{msg}");
-                                        send_command_ack(&client, base, &poll_token, &cmd_id, &hb_id, false, msg).await;
-                                        continue;
-                                    }
-                                }
-                                match action {
-                                    "quarantine" => match do_quarantine(target) {
-                                        Ok(d) => {
-                                            info!(action = %action, target = %target, dest = %d, "perintah dashboard OK");
-                                            send_command_ack(&client, base, &poll_token, &cmd_id, &hb_id, true, &d).await;
-                                        }
-                                        Err(e) => {
-                                            let msg = e.to_string();
-                                            warn!(action = %action, target = %target, error = %msg, "perintah dashboard gagal");
-                                            send_command_ack(&client, base, &poll_token, &cmd_id, &hb_id, false, &msg).await;
-                                        }
-                                    },
-                                    "restore" | "unquarantine" => match do_restore(target) {
-                                        Ok(d) => {
-                                            info!(action = %action, target = %target, detail = %d, "perintah restore OK");
-                                            send_command_ack(&client, base, &poll_token, &cmd_id, &hb_id, true, &d).await;
-                                        }
-                                        Err(e) => {
-                                            let msg = e.to_string();
-                                            warn!(action = %action, target = %target, error = %msg, "perintah restore gagal");
-                                            send_command_ack(&client, base, &poll_token, &cmd_id, &hb_id, false, &msg).await;
-                                        }
-                                    },
-                                    "sinkhole" => match do_sinkhole(target) {
-                                        Ok(d) => {
-                                            info!(action = %action, target = %target, dest = %d, "perintah dashboard OK");
-                                            send_command_ack(&client, base, &poll_token, &cmd_id, &hb_id, true, &d).await;
-                                        }
-                                        Err(e) => {
-                                            let msg = e.to_string();
-                                            warn!(action = %action, target = %target, error = %msg, "perintah dashboard gagal");
-                                            send_command_ack(&client, base, &poll_token, &cmd_id, &hb_id, false, &msg).await;
-                                        }
-                                    },
-                                    "unsinkhole" => match do_unsinkhole(target) {
-                                        Ok(d) => {
-                                            info!(action = %action, target = %target, dest = %d, "perintah unsinkhole OK");
-                                            send_command_ack(&client, base, &poll_token, &cmd_id, &hb_id, true, &d).await;
-                                        }
-                                        Err(e) => {
-                                            let msg = e.to_string();
-                                            warn!(action = %action, target = %target, error = %msg, "perintah unsinkhole gagal");
-                                            send_command_ack(&client, base, &poll_token, &cmd_id, &hb_id, false, &msg).await;
-                                        }
-                                    },
-                                    "scan" => {
-                                        let c = hb_scan_client.clone();
-                                        let b = base.to_string();
-                                        let id = hb_id.clone();
-                                        let nm = hb_name.clone();
-                                        let tgt = target.to_string();
-                                        let tok = poll_token.clone();
-                                        let cid = cmd_id.clone();
-                                        tokio::spawn(async move {
-                                            match do_scan(&c, &b, &tok, &id, &nm, &tgt, "on-demand").await {
-                                                Ok(d) => {
-                                                    info!(action = "scan", target = %tgt, detail = %d, "perintah dashboard OK");
-                                                    send_command_ack(&c, &b, &tok, &cid, &id, true, &d).await;
-                                                }
-                                                Err(e) => {
-                                                    let msg = e.to_string();
-                                                    warn!(action = "scan", target = %tgt, error = %msg, "perintah dashboard gagal");
-                                                    send_command_ack(&c, &b, &tok, &cid, &id, false, &msg).await;
-                                                }
-                                            }
-                                        });
-                                    }
-                                    _ => {
-                                        warn!(action = %action, "aksi queue tak dikenal, lewati");
-                                        send_command_ack(&client, base, &poll_token, &cmd_id, &hb_id, false, "aksi queue tak dikenal").await;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => warn!(error = %e, "parse commands gagal"),
-                },
-                Ok(resp) => warn!(status = %resp.status(), "poll commands ditolak"),
-                Err(e) => warn!(error = %e, "poll commands gagal"),
-            }
             tokio::time::sleep(Duration::from_secs(hb_interval)).await;
         }
     });
+
+    // Polling command queue dipisah dari heartbeat (default 5s + wake-up instan
+    // pasca-alert) agar perintah karantina dari n8n/dashboard cepat dieksekusi.
+    let cmd_notify = Arc::new(Notify::new());
+    {
+        let cmd_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| scan_client.clone());
+        let cmd_scan_client = scan_client.clone();
+        let cmd_base = args
+            .fleet_url
+            .trim_end_matches("/api/heartbeat")
+            .trim_end_matches('/')
+            .to_string();
+        let cmd_agent_id = args.agent_id.clone();
+        let cmd_agent_name = args.agent_name.clone();
+        let cmd_token = fleet_poll_token.clone();
+        let cmd_roots = command_roots.clone();
+        let cmd_mounts = command_mounts.clone();
+        let poll_secs = args.command_poll_secs.max(1);
+        let notify_rx = cmd_notify.clone();
+        tokio::spawn(async move {
+            loop {
+                poll_and_execute_commands(
+                    &cmd_client,
+                    &cmd_scan_client,
+                    &cmd_base,
+                    &cmd_agent_id,
+                    &cmd_agent_name,
+                    &cmd_token,
+                    &cmd_roots,
+                    &cmd_mounts,
+                )
+                .await;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(poll_secs)) => {}
+                    _ = notify_rx.notified() => {}
+                }
+            }
+        });
+    }
 
     // Scan terjadwal: menutup celah yang TIDAK bisa ditutup FIM, yaitu file
     // yang sudah ada di disk sebelum agent jalan, atau file yang masuk saat
@@ -1258,8 +1183,12 @@ async fn main() -> Result<()> {
                     let sec = args.webhook_secret.clone();
                     let tok_c = fleet_poll_token.clone();
                     let p_clone = path.clone();
+                    let notify_c = cmd_notify.clone();
                     tokio::spawn(async move {
-                        post_with_retry(&http_c, &wh, &sec, &tok_c, &payload, &p_clone).await;
+                        if post_with_retry(&http_c, &wh, &sec, &tok_c, &payload, &p_clone).await {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            notify_c.notify_one();
+                        }
                     });
                     // Pulihkan canary agar siap mendeteksi serangan lanjutan
                     let _ = std::fs::write(&path, CANARY_BYTES);
@@ -1300,6 +1229,7 @@ async fn main() -> Result<()> {
             let http_c = http.clone();
             let args_c = args.clone();
             let tok_c = fleet_poll_token.clone();
+            let notify_c = cmd_notify.clone();
             tokio::spawn(async move {
                 let _permit = permit;
                 if !wait_settled(&path).await {
@@ -1331,7 +1261,8 @@ async fn main() -> Result<()> {
                     }
                 }
 
-                if has_deceptive_double_extension(&path) {
+                let is_double_ext = has_deceptive_double_extension(&path);
+                if is_double_ext {
                     warn!(path = %path.display(), "terdeteksi penyamaran ekstensi ganda (T1036.007)");
                 }
 
@@ -1343,14 +1274,169 @@ async fn main() -> Result<()> {
                     }
                 };
 
-                let payload = build_payload(&args_c, &path, &hash);
-                info!(hash = %hash, path = %path.display(), "POST ke n8n");
-                post_with_retry(&http_c, &args_c.webhook, &args_c.webhook_secret, &tok_c, &payload, &path).await;
+                let mut payload = build_payload(&args_c, &path, &hash);
+                let mut pre_quarantined = false;
+
+                // Local pre-containment untuk penyamaran ekstensi ganda (T1036.007):
+                // amankan file di endpoint sebelum user sempat klik, tetap lapor ke n8n
+                // agar Threat Intel + Telegram + opsi Restore tetap berjalan.
+                if is_double_ext {
+                    let path_str = path.to_string_lossy().to_string();
+                    match do_quarantine(&path_str) {
+                        Ok(dest) => {
+                            pre_quarantined = true;
+                            warn!(path = %path.display(), dest = %dest, "pre-containment karantina lokal ekstensi ganda");
+                            if let Some(data_obj) = payload.get_mut("data").and_then(|v| v.as_object_mut()) {
+                                data_obj.insert("pre_quarantined".to_string(), serde_json::json!(true));
+                                data_obj.insert("quarantined_path".to_string(), serde_json::json!(dest));
+                            }
+                        }
+                        Err(e) => {
+                            warn!(path = %path.display(), error = %e, "pre-containment lokal gagal, lanjut alur normal");
+                        }
+                    }
+                }
+
+                info!(hash = %hash, path = %path.display(), pre_quarantined, "POST ke n8n");
+                if post_with_retry(&http_c, &args_c.webhook, &args_c.webhook_secret, &tok_c, &payload, &path).await
+                    && !pre_quarantined
+                {
+                    // Bangunkan command poller setelah n8n selesai TI lookup (~3s)
+                    // agar auto-quarantine dieksekusi cepat tanpa menunggu siklus penuh.
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    notify_c.notify_one();
+                }
             });
         }
     }
 
     Ok(())
+}
+
+async fn poll_and_execute_commands(
+    client: &reqwest::Client,
+    scan_client: &reqwest::Client,
+    base: &str,
+    agent_id: &str,
+    agent_name: &str,
+    poll_token: &str,
+    command_roots: &[PathBuf],
+    command_mounts: &Arc<Mutex<Vec<PathBuf>>>,
+) {
+    let commands_url = format!("{}/api/commands?agent_id={}", base, agent_id);
+    match client
+        .get(&commands_url)
+        .bearer_auth(poll_token)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
+            warn!("poll commands ditolak: token agent tidak valid")
+        }
+        Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
+            Ok(v) => {
+                if let Some(cmds) = v.get("commands").and_then(|c| c.as_array()) {
+                    for cmd in cmds {
+                        let cmd_id = cmd.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+                        let action = cmd.get("action").and_then(|a| a.as_str()).unwrap_or("");
+                        let target = cmd.get("target").and_then(|t| t.as_str()).unwrap_or("");
+                        if target.is_empty() {
+                            continue;
+                        }
+                        if action == "quarantine" {
+                            let mut roots = command_roots.to_vec();
+                            roots.extend(command_mounts.lock().unwrap().iter().cloned());
+                            match execute_quarantine_idempotent(target, &roots) {
+                                Ok(d) => {
+                                    info!(action = "quarantine", target = %target, detail = %d, "perintah dashboard OK");
+                                    send_command_ack(client, base, poll_token, &cmd_id, agent_id, true, &d).await;
+                                }
+                                Err(msg) => {
+                                    warn!(action = "quarantine", target = %target, error = %msg, "perintah dashboard gagal");
+                                    send_command_ack(client, base, poll_token, &cmd_id, agent_id, false, &msg).await;
+                                }
+                            }
+                            continue;
+                        }
+                        if action == "scan" || action == "restore" || action == "unquarantine" {
+                            let mut roots = command_roots.to_vec();
+                            roots.extend(command_mounts.lock().unwrap().iter().cloned());
+                            if !command_target_allowed(Path::new(target), &roots, action) {
+                                let msg = "target command ditolak (bukan absolut / traversal / di luar watch root)";
+                                warn!(action = %action, target = %target, "{msg}");
+                                send_command_ack(client, base, poll_token, &cmd_id, agent_id, false, msg).await;
+                                continue;
+                            }
+                        }
+                        match action {
+                            "restore" | "unquarantine" => match do_restore(target) {
+                                Ok(d) => {
+                                    info!(action = %action, target = %target, detail = %d, "perintah restore OK");
+                                    send_command_ack(client, base, poll_token, &cmd_id, agent_id, true, &d).await;
+                                }
+                                Err(e) => {
+                                    let msg = e.to_string();
+                                    warn!(action = %action, target = %target, error = %msg, "perintah restore gagal");
+                                    send_command_ack(client, base, poll_token, &cmd_id, agent_id, false, &msg).await;
+                                }
+                            },
+                            "sinkhole" => match do_sinkhole(target) {
+                                Ok(d) => {
+                                    info!(action = %action, target = %target, dest = %d, "perintah dashboard OK");
+                                    send_command_ack(client, base, poll_token, &cmd_id, agent_id, true, &d).await;
+                                }
+                                Err(e) => {
+                                    let msg = e.to_string();
+                                    warn!(action = %action, target = %target, error = %msg, "perintah dashboard gagal");
+                                    send_command_ack(client, base, poll_token, &cmd_id, agent_id, false, &msg).await;
+                                }
+                            },
+                            "unsinkhole" => match do_unsinkhole(target) {
+                                Ok(d) => {
+                                    info!(action = %action, target = %target, dest = %d, "perintah unsinkhole OK");
+                                    send_command_ack(client, base, poll_token, &cmd_id, agent_id, true, &d).await;
+                                }
+                                Err(e) => {
+                                    let msg = e.to_string();
+                                    warn!(action = %action, target = %target, error = %msg, "perintah unsinkhole gagal");
+                                    send_command_ack(client, base, poll_token, &cmd_id, agent_id, false, &msg).await;
+                                }
+                            },
+                            "scan" => {
+                                let c = scan_client.clone();
+                                let b = base.to_string();
+                                let id = agent_id.to_string();
+                                let nm = agent_name.to_string();
+                                let tgt = target.to_string();
+                                let tok = poll_token.to_string();
+                                let cid = cmd_id.clone();
+                                tokio::spawn(async move {
+                                    match do_scan(&c, &b, &tok, &id, &nm, &tgt, "on-demand").await {
+                                        Ok(d) => {
+                                            info!(action = "scan", target = %tgt, detail = %d, "perintah dashboard OK");
+                                            send_command_ack(&c, &b, &tok, &cid, &id, true, &d).await;
+                                        }
+                                        Err(e) => {
+                                            let msg = e.to_string();
+                                            warn!(action = "scan", target = %tgt, error = %msg, "perintah dashboard gagal");
+                                            send_command_ack(&c, &b, &tok, &cid, &id, false, &msg).await;
+                                        }
+                                    }
+                                });
+                            }
+                            _ => {
+                                warn!(action = %action, "aksi queue tak dikenal, lewati");
+                                send_command_ack(client, base, poll_token, &cmd_id, agent_id, false, "aksi queue tak dikenal").await;
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => warn!(error = %e, "parse commands gagal"),
+        },
+        Ok(resp) => warn!(status = %resp.status(), "poll commands ditolak"),
+        Err(e) => warn!(error = %e, "poll commands gagal"),
+    }
 }
 
 async fn quarantine_server(
@@ -1424,39 +1510,44 @@ async fn quarantine_server(
                 let (action_opt, path_opt) = extract_action_and_path(&req);
                 let action = action_opt.unwrap_or_else(|| "quarantine".to_string());
                 match path_opt {
-                    Some(p) if {
+                    Some(p) => {
                         let mut roots = request_roots.clone();
                         roots.extend(request_mounts.lock().unwrap().iter().cloned());
-                        command_target_allowed(Path::new(&p), &roots, &action)
-                    } => {
                         if action == "restore" || action == "unquarantine" {
-                            match do_restore(&p) {
-                                Ok(detail) => (
-                                    "200 OK",
-                                    serde_json::json!({"status": "restored", "detail": detail}).to_string(),
-                                ),
-                                Err(e) => (
-                                    "500 Internal Server Error",
-                                    serde_json::json!({"error": e.to_string()}).to_string(),
-                                ),
+                            if !command_target_allowed(Path::new(&p), &roots, &action) {
+                                (
+                                    "400 Bad Request",
+                                    serde_json::json!({"error": "target di luar watch root"}).to_string(),
+                                )
+                            } else {
+                                match do_restore(&p) {
+                                    Ok(detail) => (
+                                        "200 OK",
+                                        serde_json::json!({"status": "restored", "detail": detail}).to_string(),
+                                    ),
+                                    Err(e) => (
+                                        "500 Internal Server Error",
+                                        serde_json::json!({"error": e.to_string()}).to_string(),
+                                    ),
+                                }
                             }
                         } else {
-                            match do_quarantine(&p) {
+                            match execute_quarantine_idempotent(&p, &roots) {
                                 Ok(dest) => (
                                     "200 OK",
                                     serde_json::json!({"status": "quarantined", "dest": dest}).to_string(),
                                 ),
-                                Err(e) => (
+                                Err(msg) if msg.starts_with("target command ditolak") => (
+                                    "400 Bad Request",
+                                    serde_json::json!({"error": "target di luar watch root"}).to_string(),
+                                ),
+                                Err(msg) => (
                                     "500 Internal Server Error",
-                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                    serde_json::json!({"error": msg}).to_string(),
                                 ),
                             }
                         }
                     }
-                    Some(_) => (
-                        "400 Bad Request",
-                        serde_json::json!({"error": "target di luar watch root"}).to_string(),
-                    ),
                     None => (
                         "400 Bad Request",
                         serde_json::json!({"error": "need {\"path\": \"...\"}"}).to_string(),
@@ -1723,7 +1814,60 @@ fn write_quarantine_manifest(qdir: &Path, records: &[QuarantineRecord]) -> Resul
     Ok(())
 }
 
+fn quarantine_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn is_safe_absolute_path(target: &Path) -> bool {
+    target.is_absolute()
+        && !target
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+fn is_already_quarantined_inner(target: &str) -> Option<String> {
+    let quarantine_dir = get_quarantine_dir();
+    let canon_qdir = std::fs::canonicalize(&quarantine_dir).ok()?;
+    let records = read_quarantine_manifest(&quarantine_dir);
+    for r in records.iter().rev() {
+        if r.original == target {
+            let qpath = Path::new(&r.quarantined);
+            if let Ok(qmeta) = std::fs::symlink_metadata(qpath) {
+                if !qmeta.file_type().is_symlink() && qmeta.is_file() {
+                    if let Ok(canon_qpath) = std::fs::canonicalize(qpath) {
+                        if canon_qpath.starts_with(&canon_qdir) {
+                            return Some(r.quarantined.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn execute_quarantine_idempotent(target: &str, roots: &[PathBuf]) -> std::result::Result<String, String> {
+    let target_path = Path::new(target);
+    if !is_safe_absolute_path(target_path) {
+        return Err("target command ditolak (bukan absolut / traversal / di luar watch root)".to_string());
+    }
+    let _guard = quarantine_lock().lock().unwrap();
+    if let Some(dest) = is_already_quarantined_inner(target) {
+        return Ok(format!("already quarantined at {}", dest));
+    }
+    if !command_target_allowed(target_path, roots, "quarantine") {
+        return Err("target command ditolak (bukan absolut / traversal / di luar watch root)".to_string());
+    }
+    do_quarantine_inner(target).map_err(|e| e.to_string())
+}
+
 fn do_quarantine(path: &str) -> Result<String> {
+    let _guard = quarantine_lock().lock().unwrap();
+    do_quarantine_inner(path)
+}
+
+fn do_quarantine_inner(path: &str) -> Result<String> {
     let src = Path::new(path);
     let meta = std::fs::symlink_metadata(src)
         .map_err(|_| anyhow::anyhow!("file tidak ada: {}", path))?;
@@ -1769,6 +1913,11 @@ fn do_quarantine(path: &str) -> Result<String> {
 /// HANYA mengizinkan berkas yang tercatat resmi di manifest.json dan berada
 /// di dalam quarantine_dir (mencegah rename file arbitrer di luar karantina).
 fn do_restore(target: &str) -> Result<String> {
+    let _guard = quarantine_lock().lock().unwrap();
+    do_restore_inner(target)
+}
+
+fn do_restore_inner(target: &str) -> Result<String> {
     let quarantine_dir = get_quarantine_dir();
     let canon_qdir = std::fs::canonicalize(&quarantine_dir).unwrap_or_else(|_| quarantine_dir.clone());
     let mut records = read_quarantine_manifest(&quarantine_dir);
@@ -2279,6 +2428,7 @@ mod tests {
             listen_port: 8787,
             fleet_poll_token_file: "".to_string(),
             heartbeat_secs: 60,
+            command_poll_secs: 5,
             scan_interval_secs: 0,
             scan_roots: None,
         };
@@ -2358,6 +2508,7 @@ mod tests {
             listen_port: 8787,
             fleet_poll_token_file: "".to_string(),
             heartbeat_secs: 60,
+            command_poll_secs: 5,
             scan_interval_secs: 0,
             scan_roots: None,
         };
@@ -2471,5 +2622,33 @@ mod tests {
         assert!(reqs[1].contains("POST /api/commands/ack HTTP/1.1"));
         assert!(reqs[1].contains("authorization: Bearer poll-tok-009") || reqs[1].contains("Authorization: Bearer poll-tok-009"));
         assert!(reqs[1].contains("\"cmd_retry123\""));
+    }
+
+    #[test]
+    fn idempotent_quarantine_returns_existing_when_already_quarantined() {
+        let dir = std::env::temp_dir().join("soar-test-idempotent-quar");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let sample = dir.join("invoice.png.exe");
+        std::fs::write(&sample, b"DOUBLE_EXT_PAYLOAD").unwrap();
+        let roots = vec![dir.clone()];
+
+        // 1. Pre-containment lokal memindahkan file ke karantina
+        let dest = do_quarantine(&sample.to_string_lossy()).unwrap();
+        assert!(!sample.exists());
+
+        // 2. Perintah quarantine kedua (dari Fleet/n8n) harus tetap sukses idempoten
+        let second = execute_quarantine_idempotent(&sample.to_string_lossy(), &roots).unwrap();
+        assert!(second.starts_with("already quarantined at "));
+        assert!(second.contains(&dest));
+
+        // 3. Path traversal tetap ditolak
+        assert!(execute_quarantine_idempotent("/tmp/../etc/passwd", &roots).is_err());
+        assert!(execute_quarantine_idempotent("relative/file.exe", &roots).is_err());
+
+        // Bersihkan file karantina test via restore lalu hapus dir
+        let _ = do_restore(&sample.to_string_lossy());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
