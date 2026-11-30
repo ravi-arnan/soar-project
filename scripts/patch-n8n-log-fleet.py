@@ -36,29 +36,37 @@ FLEET_URL = "http://host.docker.internal:8080/webhook-log"
 
 LOG_JSON_BODY = (
     "={{ (() => {"
-    " const sev = String($json.severity || 'INFO').toUpperCase();"
-    " const tier = String($json.policy_tier || '');"
-    " const dec = String($json.decision || '');"
+    " const src = (() => { try { return $('Tentukan Otonomi').first().json; } catch (e) { return $json; } })();"
+    " const sev = String(src.severity || 'INFO').toUpperCase();"
+    " const tier = String(src.policy_tier || '');"
+    " const dec = String(src.decision || '');"
     " let verdict = 'BENIGN';"
-    " if ($json.is_system_file || dec === 'unverified' || $json.vt_unverified) { verdict = 'NEEDS_REVIEW'; }"
+    " if (src.is_system_file || dec === 'unverified' || src.vt_unverified) { verdict = 'NEEDS_REVIEW'; }"
     " else if (tier === 'hitl-chain' || tier === 'hitl-chain-critical' || tier === 'hitl-review' || sev === 'MEDIUM') { verdict = 'SUSPICIOUS'; }"
     " else if (sev === 'CRITICAL' || sev === 'HIGH') { verdict = 'MALICIOUS'; }"
     " let aiText = '';"
     " try { aiText = String($('AI Generate').first().json.ai_response || '').trim(); } catch (e) {}"
-    " if (!aiText) { aiText = String($json.policy_reason || '').trim(); }"
-    " let ruleDesc = String($json.rule_description || '').trim();"
+    " if (!aiText) { aiText = String(src.policy_reason || '').trim(); }"
+    " let ruleDesc = String(src.rule_description || '').trim();"
     " if (!ruleDesc) { try { ruleDesc = String($('Build Payload').first().json.alert_title || '').trim(); } catch (e) {} }"
+    " let status = 'detected';"
+    " try {"
+    "   const fq = $('Fleet Quarantine').first().json;"
+    "   if (fq && (fq.status === 'isolated' || (fq.fleet_quarantine && fq.fleet_quarantine.result === 'queued'))) {"
+    "     status = 'quarantined';"
+    "   }"
+    " } catch (e) {}"
     " return JSON.stringify({"
-    "agent: $json.agent_name,"
-    "agent_id: $json.agent_id,"
-    "path: $json.filepath,"
-    "hash: $json.hash || '',"
-    "severity: $json.severity,"
-    "status: 'detected',"
+    "agent: src.agent_name,"
+    "agent_id: src.agent_id,"
+    "path: src.filepath,"
+    "hash: src.hash || '',"
+    "severity: src.severity,"
+    "status: status,"
     "verdict: verdict,"
     "ai: aiText,"
-    "rule_id: $json.rule_id || '',"
-    "rule_level: $json.rule_level ?? null,"
+    "rule_id: src.rule_id || '',"
+    "rule_level: src.rule_level ?? null,"
     "rule_desc: ruleDesc"
     "});"
     "})() }}"
@@ -90,7 +98,7 @@ def build_node() -> dict:
         "name": NODE_NAME,
         "type": "n8n-nodes-base.httpRequest",
         "typeVersion": 4.4,
-        "position": [580, 460],
+        "position": [3328, 280],
         # Jangan biarkan dashboard mati mematikan pipeline deteksi.
         "onError": "continueRegularOutput",
         "notes": "Kirim verdict ke fleet-monitor /webhook-log (Threat Events dashboard)",
@@ -110,22 +118,46 @@ def patch(workflow: dict) -> dict:
         nodes.append(node)
         print(f"[+] node '{NODE_NAME}' ditambahkan")
 
-    if SOURCE_NODE not in conns:
-        sys.exit(f"ERROR: node sumber '{SOURCE_NODE}' tidak ditemukan di connections")
+    if "AI Generate" in conns and "Tentukan Otonomi" in conns:
+        # Lepas dari Tentukan Otonomi agar Log ke Fleet berjalan SETELAH AI Generate
+        # dan Fleet Quarantine selesai (mengisi kolom ai + status karantina).
+        to_main = conns["Tentukan Otonomi"].setdefault("main", [[]])
+        before_len = len(to_main[0])
+        to_main[0] = [t for t in to_main[0] if t.get("node") != NODE_NAME]
+        if len(to_main[0]) != before_len:
+            print(f"[-] lepas edge Tentukan Otonomi -> {NODE_NAME}")
 
-    main = conns[SOURCE_NODE].setdefault("main", [[]])
-    targets = main[0]
-    if not any(t.get("node") == NODE_NAME for t in targets):
-        # Sisipkan SETELAH TARGET_NODE: cabang yang sudah ada tetap jalan dulu,
-        # pencatatan ke fleet tidak menambah latensi alur AR/Telegram.
-        idx = next(
-            (i for i, t in enumerate(targets) if t.get("node") == TARGET_NODE),
-            len(targets) - 1,
-        )
-        targets.insert(idx + 1, {"node": NODE_NAME, "type": "main", "index": 0})
-        print(f"[+] edge {SOURCE_NODE} -> {NODE_NAME} (cabang paralel)")
+        ai_main = conns["AI Generate"].setdefault("main", [[]])
+        if not any(t.get("node") == NODE_NAME for t in ai_main[0]):
+            ai_main[0].append({"node": NODE_NAME, "type": "main", "index": 0})
+            print(f"[+] edge AI Generate -> {NODE_NAME} (paralel dengan Telegram)")
+        else:
+            print(f"[=] edge AI Generate -> {NODE_NAME} sudah ada")
+
+        if "Perlu Notifikasi?" in conns:
+            pn_main = conns["Perlu Notifikasi?"].setdefault("main", [[], []])
+            while len(pn_main) < 2:
+                pn_main.append([])
+            if not any(t.get("node") == NODE_NAME for t in pn_main[1]):
+                pn_main[1].append({"node": NODE_NAME, "type": "main", "index": 0})
+                print(f"[+] edge Perlu Notifikasi? (false) -> {NODE_NAME}")
+            else:
+                print(f"[=] edge Perlu Notifikasi? (false) -> {NODE_NAME} sudah ada")
     else:
-        print(f"[=] edge {SOURCE_NODE} -> {NODE_NAME} sudah ada")
+        if SOURCE_NODE not in conns:
+            sys.exit(f"ERROR: node sumber '{SOURCE_NODE}' tidak ditemukan di connections")
+
+        main = conns[SOURCE_NODE].setdefault("main", [[]])
+        targets = main[0]
+        if not any(t.get("node") == NODE_NAME for t in targets):
+            idx = next(
+                (i for i, t in enumerate(targets) if t.get("node") == TARGET_NODE),
+                len(targets) - 1,
+            )
+            targets.insert(idx + 1, {"node": NODE_NAME, "type": "main", "index": 0})
+            print(f"[+] edge {SOURCE_NODE} -> {NODE_NAME} (cabang paralel)")
+        else:
+            print(f"[=] edge {SOURCE_NODE} -> {NODE_NAME} sudah ada")
 
     return workflow
 
@@ -160,7 +192,9 @@ def main():
     wf = patch(wf)
 
     if a.outfile:
-        json.dump(wf, open(a.outfile, "w"), indent=2, ensure_ascii=False)
+        with open(a.outfile, "w", encoding="utf-8") as f:
+            json.dump(wf, f, indent=2, ensure_ascii=False)
+            f.write("\n")
         print(f"[i] hasil ditulis ke {a.outfile}")
 
     if a.apply:

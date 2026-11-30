@@ -330,6 +330,76 @@ class ConfidencePolicyTests(unittest.TestCase):
         self.assertEqual(p["threat_label"], "trojan.yogi/gencirc")
         self.assertEqual(p["threat_categories"], ["trojan"])
 
+    def test_log_ke_fleet_runs_after_ai_and_reports_quarantine_status(self):
+        conns = self.wf["connections"]
+        to_targets = [t["node"] for t in conns["Tentukan Otonomi"]["main"][0]]
+        self.assertEqual(to_targets, ["Cek Ancaman"])
+
+        ai_targets = [t["node"] for t in conns["AI Generate"]["main"][0]]
+        self.assertIn("Send Telegram Alert", ai_targets)
+        self.assertIn("Log ke Fleet", ai_targets)
+
+        pn_false = [t["node"] for t in conns["Perlu Notifikasi?"]["main"][1]]
+        self.assertEqual(pn_false, ["Log ke Fleet"])
+
+        log_node = next(n for n in self.wf["nodes"] if n["name"] == "Log ke Fleet")
+        expr = log_node["parameters"]["jsonBody"][3:-2]
+        prog = r"""
+(() => {
+  const mk$ = (nodes) => (name) => {
+    if (!(name in nodes)) throw new Error('not executed: ' + name);
+    return { first: () => ({ json: nodes[name] }) };
+  };
+  const baseSrc = {
+    agent_name: 'nixbox',
+    agent_id: '009',
+    filepath: '/home/ravi/Downloads/Telegram Desktop/image.png.exe',
+    hash: 'a'.repeat(64),
+    severity: 'CRITICAL',
+    policy_tier: 'auto-critical',
+    policy_reason: 'indikator kuat',
+    decision: 'threat-critical',
+    rule_id: '100005',
+    rule_level: 8,
+    rule_description: 'Deceptive double extension detected (T1036.007).',
+  };
+  const qRes = JSON.parse((new Function('$json', '$', 'return (' + __EXPR__ + ')'))(
+    { ai_response: 'Trojan berbahaya telah dikarantina otomatis.' },
+    mk$({
+      'Tentukan Otonomi': baseSrc,
+      'AI Generate': { ai_response: 'Trojan berbahaya telah dikarantina otomatis.' },
+      'Build Payload': { alert_title: 'INDIKASI MALWARE' },
+      'Fleet Quarantine': { status: 'failed', fleet_quarantine: { attempted: true, result: 'queued' } },
+    })
+  ));
+  const silentRes = JSON.parse((new Function('$json', '$', 'return (' + __EXPR__ + ')'))(
+    { notify: false },
+    mk$({
+      'Tentukan Otonomi': {
+        ...baseSrc,
+        filepath: '/home/ravi/Downloads/video.mp4',
+        severity: 'INFO',
+        policy_tier: 'observe',
+        policy_reason: 'tanpa indikator malware: dicatat untuk observasi',
+        decision: 'no-indicator',
+      },
+      'Build Payload': { alert_title: 'TANPA INDIKASI MALWARE' },
+    })
+  ));
+  console.log(JSON.stringify({ qRes, silentRes }));
+})();
+""".replace("__EXPR__", json.dumps(expr))
+        proc = subprocess.run(["node", "-e", prog], capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout.strip())
+        self.assertEqual(res["qRes"]["status"], "quarantined")
+        self.assertEqual(res["qRes"]["verdict"], "MALICIOUS")
+        self.assertEqual(res["qRes"]["ai"], "Trojan berbahaya telah dikarantina otomatis.")
+        self.assertEqual(res["qRes"]["agent_id"], "009")
+        self.assertEqual(res["silentRes"]["status"], "detected")
+        self.assertEqual(res["silentRes"]["verdict"], "BENIGN")
+        self.assertIn("tanpa indikator", res["silentRes"]["ai"])
+
 
 if __name__ == "__main__":
     unittest.main()
