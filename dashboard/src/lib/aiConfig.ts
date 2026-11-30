@@ -206,7 +206,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
 export const DEFAULT_THREAT_INTEL_CONFIG: ThreatIntelConfig = {
   consensus_mode: 'ensemble',
   sources: {
-    virustotal: { enabled: true, min_engines_high: 5, min_engines_critical: 20 },
+    virustotal: { enabled: true, min_engines_high: 2, min_engines_critical: 10 },
     malwarebazaar: { enabled: true, auto_escalate: true },
     alienvault_otx: { enabled: true, min_pulses: 1 },
     misp: { enabled: true, sync_osint: true },

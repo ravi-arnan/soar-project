@@ -2414,8 +2414,8 @@ DEFAULT_THREAT_INTEL_CONFIG = {
     "sources": {
         "virustotal": {
             "enabled": True,
-            "min_engines_high": 5,
-            "min_engines_critical": 20,
+            "min_engines_high": 2,
+            "min_engines_critical": 10,
             "api_key": "",
         },
         "malwarebazaar": {
@@ -4368,6 +4368,8 @@ class Handler(BaseHTTPRequestHandler):
                             "stats": ent.get("stats"),
                             "known": ent.get("known", False),
                             "malicious": ent.get("malicious", 0),
+                            "threat_label": ent.get("threat_label", ""),
+                            "threat_categories": ent.get("threat_categories") or [],
                             "age_secs": int(now - ent["stored_at"]),
                             "ttl_secs": ent.get("ttl"),
                         }
@@ -4395,6 +4397,8 @@ class Handler(BaseHTTPRequestHandler):
                         "stats": None,
                         "known": False,
                         "malicious": 0,
+                        "threat_label": "",
+                        "threat_categories": [],
                         "stored_at": now,
                         "ttl": VT_TTL_UNKNOWN,
                     }
@@ -4407,10 +4411,19 @@ class Handler(BaseHTTPRequestHandler):
                         for k in ("malicious", "suspicious", "undetected", "harmless", "timeout")
                     }
                     malicious = slim["malicious"]
+                    threat_label = str(j.get("threat_label") or "").strip()[:120]
+                    raw_cats = j.get("threat_categories")
+                    threat_categories = (
+                        [str(c).strip()[:40] for c in raw_cats if str(c).strip()][:10]
+                        if isinstance(raw_cats, list)
+                        else []
+                    )
                     ent = {
                         "stats": slim,
                         "known": True,
                         "malicious": malicious,
+                        "threat_label": threat_label,
+                        "threat_categories": threat_categories,
                         "stored_at": now,
                         "ttl": _vt_ttl_secs(malicious, True),
                     }

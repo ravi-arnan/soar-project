@@ -562,8 +562,8 @@ export function ThreatIntelView({ onOpenAiSettings }: ThreatIntelViewProps) {
               Autonomous AR &amp; SLA 15 Menit
             </div>
             <div className="text-[11.5px] text-[#69707D] mt-1 font-mono tabular-nums">
-              VT Critical &ge;{tiConfig.sources?.virustotal?.min_engines_critical ?? 20}, High &ge;
-              {tiConfig.sources?.virustotal?.min_engines_high ?? 5} · TTL{' '}
+              VT Critical &ge;{tiConfig.sources?.virustotal?.min_engines_critical ?? 10}, High &ge;
+              {tiConfig.sources?.virustotal?.min_engines_high ?? 2} · TTL{' '}
               {tiConfig.cache_ttl?.malicious_days ?? 7}h/{tiConfig.cache_ttl?.clean_hours ?? 24}j/
               {tiConfig.cache_ttl?.unknown_hours ?? 6}j
             </div>

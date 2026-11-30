@@ -1475,7 +1475,7 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
                   type="number"
                   min="1"
                   max="50"
-                  value={tiConfig.sources.virustotal.min_engines_high || 5}
+                  value={tiConfig.sources.virustotal.min_engines_high || 2}
                   onChange={(e) =>
                     setTiConfig({
                       ...tiConfig,
@@ -1483,22 +1483,22 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
                         ...tiConfig.sources,
                         virustotal: {
                           ...tiConfig.sources.virustotal,
-                          min_engines_high: parseInt(e.target.value, 10) || 5,
+                          min_engines_high: parseInt(e.target.value, 10) || 2,
                         },
                       },
                     })
                   }
                   className="w-full h-8 px-2.5 border border-[#D3DAE6] rounded-[4px] bg-white text-[12px]"
                 />
-                <span className="text-[10px] text-[#69707D]">Minimal engine terdeteksi</span>
+                <span className="text-[10px] text-[#69707D]">Auto-quarantine (HIGH)</span>
               </div>
               <div>
                 <label className="block text-[#535966] mb-1">Ambang CRITICAL</label>
                 <input
                   type="number"
-                  min="5"
+                  min="2"
                   max="70"
-                  value={tiConfig.sources.virustotal.min_engines_critical || 20}
+                  value={tiConfig.sources.virustotal.min_engines_critical || 10}
                   onChange={(e) =>
                     setTiConfig({
                       ...tiConfig,
@@ -1506,14 +1506,14 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
                         ...tiConfig.sources,
                         virustotal: {
                           ...tiConfig.sources.virustotal,
-                          min_engines_critical: parseInt(e.target.value, 10) || 20,
+                          min_engines_critical: parseInt(e.target.value, 10) || 10,
                         },
                       },
                     })
                   }
                   className="w-full h-8 px-2.5 border border-[#D3DAE6] rounded-[4px] bg-white text-[12px]"
                 />
-                <span className="text-[10px] text-[#69707D]">Auto-quarantine</span>
+                <span className="text-[10px] text-[#69707D]">Auto-quarantine (CRITICAL)</span>
               </div>
             </div>
             <div>

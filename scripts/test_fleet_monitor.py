@@ -299,6 +299,34 @@ class CommandApiTests(_ApiTestCase):
         self.assertEqual(status, 200)
         self.assertNotIn("Access-Control-Allow-Origin", headers)
 
+    def test_vt_cache_preserves_threat_label_and_categories(self):
+        sample_hash = "d" * 64
+        st_store, _, body_store = self.request(
+            "POST",
+            "/api/vt-cache/store",
+            {
+                "hash": sample_hash,
+                "stats": {"malicious": 16, "suspicious": 0, "undetected": 55, "harmless": 0, "timeout": 0},
+                "threat_label": "trojan.yogi/gencirc",
+                "threat_categories": ["trojan", "dropper"],
+            },
+            fleet_monitor.FLEET_COMMAND_TOKEN,
+        )
+        self.assertEqual(st_store, 200)
+        self.assertEqual(body_store["status"], "ok")
+
+        st_look, _, body_look = self.request(
+            "POST",
+            "/api/vt-cache/lookup",
+            {"hash": sample_hash},
+            fleet_monitor.FLEET_COMMAND_TOKEN,
+        )
+        self.assertEqual(st_look, 200)
+        self.assertTrue(body_look["hit"])
+        self.assertEqual(body_look["malicious"], 16)
+        self.assertEqual(body_look["threat_label"], "trojan.yogi/gencirc")
+        self.assertEqual(body_look["threat_categories"], ["trojan", "dropper"])
+
 
 class RegistrationDateTests(_ApiTestCase):
     """Heartbeat Rust -> "Registration date" (first_seen) gaya Wazuh."""
