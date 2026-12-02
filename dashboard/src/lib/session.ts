@@ -212,6 +212,8 @@ export function clearCookieHeader(cookieName: string, secure: boolean): string {
 
 const MAX_SESSION_CACHE_ENTRIES = 2000;
 const emailRoleCache = new Map<string, { user: SessionUser; expires: number }>();
+const emailCacheEpochs = new Map<string, number>();
+let globalEmailCacheEpoch = 0;
 const cfJwtCache = new Map<string, { email: string; expires: number }>();
 const lastTouchCache = new Map<string, number>();
 
@@ -227,17 +229,20 @@ function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T): void 
 export function clearCachedEmailSession(email?: string | null): void {
   const normalized = email?.trim().toLowerCase();
   if (normalized) {
+    emailCacheEpochs.set(normalized, (emailCacheEpochs.get(normalized) ?? 0) + 1);
     emailRoleCache.delete(normalized);
     for (const [jwtKey, entry] of cfJwtCache.entries()) {
       if (entry.email === normalized) cfJwtCache.delete(jwtKey);
     }
     return;
   }
+  globalEmailCacheEpoch += 1;
   emailRoleCache.clear();
   cfJwtCache.clear();
 }
 
 export function clearAllCachedEmailSessions(): void {
+  globalEmailCacheEpoch += 1;
   emailRoleCache.clear();
   cfJwtCache.clear();
 }
@@ -388,74 +393,72 @@ export function touchUserLastLogin(identity: {
   }
 }
 
-async function fetchCfUserProfile(cfEmail: string, isBootstrapAdmin: boolean): Promise<SessionUser> {
+async function fetchCfUserProfile(cfEmail: string, isBootstrapAdmin: boolean): Promise<SessionUser | null> {
   const commandToken = process.env.FLEET_COMMAND_TOKEN ?? "";
+  if (!commandToken) {
+    return null;
+  }
   if (isBootstrapAdmin) {
-    let totpEnabled = false;
-    if (commandToken) {
-      try {
-        const res = await fetch(
-          `${fleetBaseUrl()}/api/auth/mfa/status?username=admin&email=${encodeURIComponent(cfEmail)}`,
-          {
-            method: "GET",
-            headers: { Accept: "application/json", Authorization: `Bearer ${commandToken}` },
-            cache: "no-store",
-            signal: AbortSignal.timeout(3000),
-          },
-        );
-        if (res.ok) {
-          const data = (await res.json()) as { totp_enabled?: boolean };
-          totpEnabled = Boolean(data?.totp_enabled);
-        }
-      } catch {
-        // Fallback jika backend unreachable
+    try {
+      const res = await fetch(
+        `${fleetBaseUrl()}/api/auth/mfa/status?username=admin&email=${encodeURIComponent(cfEmail)}`,
+        {
+          method: "GET",
+          headers: { Accept: "application/json", Authorization: `Bearer ${commandToken}` },
+          cache: "no-store",
+          signal: AbortSignal.timeout(3000),
+        },
+      );
+      if (!res.ok) {
+        return null;
       }
+      const data = (await res.json()) as { totp_enabled?: boolean };
+      return {
+        username: "admin",
+        role: "admin",
+        email: cfEmail,
+        name: "SOAR Administrator",
+        totpEnabled: Boolean(data?.totp_enabled),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    const lookupUrl = `${fleetBaseUrl()}/api/users/lookup?email=${encodeURIComponent(cfEmail)}`;
+    const res = await fetch(lookupUrl, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${commandToken}`,
+      },
+      cache: "no-store",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data = await res.json();
+    if (data && data.user) {
+      return {
+        username: data.user.username,
+        role: data.user.role,
+        email: data.user.email || cfEmail,
+        name: data.user.name || data.user.username,
+        totpEnabled: Boolean(data.user.totp_enabled),
+      };
     }
     return {
-      username: "admin",
-      role: "admin",
+      username: cfEmail.split("@")[0],
+      role: "viewer",
       email: cfEmail,
-      name: "SOAR Administrator",
-      totpEnabled,
+      name: cfEmail,
+      totpEnabled: false,
     };
+  } catch {
+    return null;
   }
-
-  if (commandToken) {
-    try {
-      const lookupUrl = `${fleetBaseUrl()}/api/users/lookup?email=${encodeURIComponent(cfEmail)}`;
-      const res = await fetch(lookupUrl, {
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${commandToken}`,
-        },
-        cache: "no-store",
-        signal: AbortSignal.timeout(3000),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.user) {
-          return {
-            username: data.user.username,
-            role: data.user.role,
-            email: data.user.email || cfEmail,
-            name: data.user.name || data.user.username,
-            totpEnabled: Boolean(data.user.totp_enabled),
-          };
-        }
-      }
-    } catch {
-      // Fallback jika backend unreachable
-    }
-  }
-
-  return {
-    username: cfEmail.split("@")[0],
-    role: "viewer",
-    email: cfEmail,
-    name: cfEmail,
-    totpEnabled: false,
-  };
 }
 
 export async function resolveSessionState(
@@ -471,9 +474,20 @@ export async function resolveSessionState(
     if (cached && cached.expires > now) {
       user = cached.user;
     } else {
+      const startGlobalEpoch = globalEmailCacheEpoch;
+      const startEmailEpoch = emailCacheEpochs.get(cfEmail) ?? 0;
       const adminEmail = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
-      user = await fetchCfUserProfile(cfEmail, Boolean(adminEmail && cfEmail === adminEmail));
-      setBoundedCache(emailRoleCache, cfEmail, { user, expires: now + 5 * 60_000 });
+      const fetched = await fetchCfUserProfile(cfEmail, Boolean(adminEmail && cfEmail === adminEmail));
+      if (!fetched) {
+        return { user: null, mfaPending: false, authSource: null };
+      }
+      user = fetched;
+      if (
+        startGlobalEpoch === globalEmailCacheEpoch &&
+        startEmailEpoch === (emailCacheEpochs.get(cfEmail) ?? 0)
+      ) {
+        setBoundedCache(emailRoleCache, cfEmail, { user, expires: now + 5 * 60_000 });
+      }
     }
 
     if (user.totpEnabled) {

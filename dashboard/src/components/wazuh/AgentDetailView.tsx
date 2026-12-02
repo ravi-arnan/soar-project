@@ -332,10 +332,16 @@ function ScanPanel({
   }, [agentId]);
 
   useEffect(() => {
+    let cancelled = false;
     fetch(`/api/scan-results?agent_id=${encodeURIComponent(agentId)}`, { cache: 'no-store' })
       .then((r) => r.json())
-      .then((d) => setScan(d.scan || null))
+      .then((d) => {
+        if (!cancelled) setScan(d.scan || null);
+      })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [agentId]);
 
   useEffect(() => {
@@ -1100,6 +1106,7 @@ export function AgentDetailView({
           sebelum agent dipasang (agent reaktif hanya lihat create/modify). */}
       <ExpandableCard title="On-demand scan">
         <ScanPanel
+          key={agentId}
           agentId={agentId}
           canScan={canWrite && agent?.type === 'rust'}
           canAnalyze={canWrite}

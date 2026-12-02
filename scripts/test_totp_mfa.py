@@ -10,6 +10,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -250,6 +251,27 @@ class TestFleetMonitorMfaLifecycle(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_03_concurrent_recovery_code_single_use(self):
+        fm._user_create(
+            username="mfa_race_user",
+            password="RaceMfaPass2026!",
+            role="analyst",
+            email="mfa.race@example.com",
+            name="Race MFA User",
+        )
+        started = fm._user_mfa_setup_start(username="mfa_race_user")
+        code = totp.totp_code_for_step(started["secret"], int(__import__("time").time() // 30))
+        confirmed = fm._user_mfa_setup_confirm(username="mfa_race_user", code=code)
+        rc = confirmed["recovery_codes"][0]
+
+        def attempt(_):
+            ok, _, _ = fm._user_mfa_verify(username="mfa_race_user", code=rc)
+            return ok
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(attempt, range(4)))
+        self.assertEqual(sum(1 for r in results if r), 1)
 
 
 if __name__ == "__main__":

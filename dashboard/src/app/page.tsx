@@ -475,6 +475,7 @@ function AuthenticatedDashboard({ userRole }: { userRole: 'admin' | 'analyst' | 
 
         {currentView === 'agent-detail' && (
           <AgentDetailView
+            key={effectiveAgentId}
             agentId={effectiveAgentId}
             agent={selectedAgent}
             onAgentRevoked={() => {

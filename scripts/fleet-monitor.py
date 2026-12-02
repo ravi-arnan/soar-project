@@ -167,6 +167,7 @@ SCAN_RESULTS = {}
 SCAN_HISTORY = []
 SCAN_HISTORY_MAX = 50
 SCAN_FILES_MAX = 2000
+_SCAN_GENERATIONS = {}
 # Cache-first: memori hash yang sudah pernah terlihat (event/scan) -> hitung
 # "baru" vs "sudah dikenal" tanpa re-analisis. In-memory; restart = lupa
 # (pola SEEN/METRICS). Upgrade: persist/sqlite kalau butuh lintas-restart.
@@ -1114,9 +1115,14 @@ def _event_store_init():
                     truncated INTEGER DEFAULT 0,
                     analysis_status TEXT DEFAULT 'idle',
                     ai_triage_json TEXT,
-                    files_json TEXT
+                    files_json TEXT,
+                    scan_gen INTEGER DEFAULT 0
                 )"""
             )
+            try:
+                conn.execute("ALTER TABLE scan_results ADD COLUMN scan_gen INTEGER DEFAULT 0")
+            except Exception:
+                pass
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS known_hashes (
                     sha256 TEXT PRIMARY KEY,
@@ -1141,8 +1147,43 @@ def _command_store_load_queued():
             COMMANDS[aid] = items[-COMMANDS_MAX:]
 
 
+def _scan_row_to_dict(r):
+    try:
+        files = json.loads(r["files_json"]) if r["files_json"] else []
+    except Exception:
+        files = []
+    try:
+        ai_triage = json.loads(r["ai_triage_json"]) if r["ai_triage_json"] else None
+    except Exception:
+        ai_triage = None
+    keys = r.keys() if hasattr(r, "keys") else ()
+    scan_gen = int(r["scan_gen"] or 0) if "scan_gen" in keys else 0
+    return {
+        "agent_id": r["agent_id"],
+        "agent_name": r["agent_name"] or "",
+        "path": r["path"] or "",
+        "trigger": r["trigger"] or "on-demand",
+        "started": r["started"] or "",
+        "finished": r["finished"] or "",
+        "elapsed_ms": int(r["elapsed_ms"] or 0),
+        "scanned": int(r["scanned"] or 0),
+        "new_hashes": int(r["new_hashes"] or 0),
+        "known_hashes": int(r["known_hashes"] or 0),
+        "malicious_hashes": int(r["malicious_hashes"] or 0),
+        "risky_files": int(r["risky_files"] or 0),
+        "misp_hits": int(r["misp_hits"] or 0),
+        "mb_hits": int(r["mb_hits"] or 0),
+        "total_bytes": int(r["total_bytes"] or 0),
+        "truncated": bool(r["truncated"]),
+        "analysis_status": r["analysis_status"] or "idle",
+        "ai_triage": ai_triage,
+        "files": files if isinstance(files, list) else [],
+        "scan_gen": scan_gen,
+    }
+
+
 def _scan_store_load(conn):
-    """Muat KNOWN_HASHES dan SCAN_RESULTS terakhir dari SQLite saat startup."""
+    """Muat KNOWN_HASHES dan seluruh SCAN_RESULTS terakhir dari SQLite saat startup."""
     try:
         cur_kh = conn.execute(
             "SELECT sha256, last_seen FROM known_hashes ORDER BY last_seen DESC LIMIT ?",
@@ -1151,63 +1192,55 @@ def _scan_store_load(conn):
         with _fleet_locks.SCAN_LOCK:
             for r in cur_kh.fetchall():
                 KNOWN_HASHES[str(r["sha256"])] = float(r["last_seen"])
-            cur_sr = conn.execute(
-                "SELECT * FROM scan_results ORDER BY finished DESC LIMIT ?",
-                (SCAN_HISTORY_MAX,),
-            )
+            cur_sr = conn.execute("SELECT * FROM scan_results ORDER BY finished DESC")
             loaded_scans = []
             for r in cur_sr.fetchall():
-                try:
-                    files = json.loads(r["files_json"]) if r["files_json"] else []
-                except Exception:
-                    files = []
-                try:
-                    ai_triage = json.loads(r["ai_triage_json"]) if r["ai_triage_json"] else None
-                except Exception:
-                    ai_triage = None
-                scan_obj = {
-                    "agent_id": r["agent_id"],
-                    "agent_name": r["agent_name"] or "",
-                    "path": r["path"] or "",
-                    "trigger": r["trigger"] or "on-demand",
-                    "started": r["started"] or "",
-                    "finished": r["finished"] or "",
-                    "elapsed_ms": int(r["elapsed_ms"] or 0),
-                    "scanned": int(r["scanned"] or 0),
-                    "new_hashes": int(r["new_hashes"] or 0),
-                    "known_hashes": int(r["known_hashes"] or 0),
-                    "malicious_hashes": int(r["malicious_hashes"] or 0),
-                    "risky_files": int(r["risky_files"] or 0),
-                    "misp_hits": int(r["misp_hits"] or 0),
-                    "mb_hits": int(r["mb_hits"] or 0),
-                    "total_bytes": int(r["total_bytes"] or 0),
-                    "truncated": bool(r["truncated"]),
-                    "analysis_status": r["analysis_status"] or "idle",
-                    "ai_triage": ai_triage,
-                    "files": files if isinstance(files, list) else [],
-                }
+                scan_obj = _scan_row_to_dict(r)
                 if scan_obj["analysis_status"] == "running":
                     scan_obj["analysis_status"] = "error"
-                SCAN_RESULTS[scan_obj["agent_id"]] = scan_obj
-                loaded_scans.append({k: v for k, v in scan_obj.items() if k != "files"})
+                aid = scan_obj["agent_id"]
+                SCAN_RESULTS[aid] = scan_obj
+                _SCAN_GENERATIONS[aid] = max(
+                    int(_SCAN_GENERATIONS.get(aid, 0) or 0),
+                    int(scan_obj.get("scan_gen") or 0),
+                )
+                if len(loaded_scans) < SCAN_HISTORY_MAX:
+                    loaded_scans.append({k: v for k, v in scan_obj.items() if k != "files"})
             if loaded_scans:
                 SCAN_HISTORY[:] = list(reversed(loaded_scans))[-SCAN_HISTORY_MAX:]
     except Exception as e:
         print(f"scan_store_load error: {e}", flush=True)
 
 
+def _scan_store_get(agent_id):
+    """Ambil hasil scan terakhir 1 agent dari SQLite jika belum ada di memori."""
+    try:
+        with closing(_db()) as conn:
+            row = conn.execute(
+                "SELECT * FROM scan_results WHERE agent_id = ?",
+                (str(agent_id),),
+            ).fetchone()
+        if not row:
+            return None
+        return _scan_row_to_dict(row)
+    except Exception as e:
+        print(f"scan_store_get error: {e}", flush=True)
+        return None
+
+
 def _scan_store_save(scan_obj, seen_hashes=None, now_ts=None):
     """Simpan hasil scan on-demand dan hash dikenal secara persisten ke SQLite."""
     try:
         ts_val = float(now_ts if now_ts is not None else time.time())
+        scan_gen = int(scan_obj.get("scan_gen") or 0)
         with closing(_db()) as conn, conn:
             conn.execute(
                 """INSERT INTO scan_results (
                     agent_id, agent_name, path, trigger, started, finished,
                     elapsed_ms, scanned, new_hashes, known_hashes, malicious_hashes,
                     risky_files, misp_hits, mb_hits, total_bytes, truncated,
-                    analysis_status, ai_triage_json, files_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    analysis_status, ai_triage_json, files_json, scan_gen
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(agent_id) DO UPDATE SET
                     agent_name=excluded.agent_name,
                     path=excluded.path,
@@ -1226,7 +1259,9 @@ def _scan_store_save(scan_obj, seen_hashes=None, now_ts=None):
                     truncated=excluded.truncated,
                     analysis_status=excluded.analysis_status,
                     ai_triage_json=excluded.ai_triage_json,
-                    files_json=excluded.files_json""",
+                    files_json=excluded.files_json,
+                    scan_gen=excluded.scan_gen
+                WHERE excluded.scan_gen >= COALESCE(scan_results.scan_gen, 0)""",
                 (
                     scan_obj["agent_id"],
                     scan_obj.get("agent_name", ""),
@@ -1247,6 +1282,7 @@ def _scan_store_save(scan_obj, seen_hashes=None, now_ts=None):
                     scan_obj.get("analysis_status", "idle"),
                     json.dumps(scan_obj.get("ai_triage")) if scan_obj.get("ai_triage") is not None else None,
                     json.dumps(scan_obj.get("files") or []),
+                    scan_gen,
                 ),
             )
             if seen_hashes:
@@ -1260,235 +1296,263 @@ def _scan_store_save(scan_obj, seen_hashes=None, now_ts=None):
         print(f"scan_store_save error: {e}", flush=True)
 
 
-def _run_scan_enrichment_and_ai(aid, run_active_intel=True, run_ai=True):
+def _run_scan_enrichment_and_ai(aid, run_active_intel=True, run_ai=True, expected_gen=None):
     """Perkaya hasil scan dengan MISP/MB/VT dan triase otomatis AI Reasoning Engine."""
     with _fleet_locks.SCAN_LOCK:
         curr = SCAN_RESULTS.get(aid)
         if not curr:
             return None
+        curr_gen = int(curr.get("scan_gen") or 0)
+        if expected_gen is not None and curr_gen != int(expected_gen):
+            return None
         files = [dict(f) for f in (curr.get("files") or [])]
         scan_meta = {k: v for k, v in curr.items() if k != "files"}
         curr["analysis_status"] = "running"
 
-    ti_cfg = _get_system_setting("threat_intel_config", DEFAULT_THREAT_INTEL_CONFIG)
-    sources = ti_cfg.get("sources") if isinstance(ti_cfg, dict) else {}
-    if not isinstance(sources, dict):
-        sources = {}
-    vt_cfg = sources.get("virustotal") or {}
-    mb_cfg = sources.get("malwarebazaar") or {}
-    misp_cfg = sources.get("misp") or {}
-
-    vt_key = str(vt_cfg.get("api_key") or os.environ.get("VIRUSTOTAL_API_KEY") or "").strip()
-    mb_key = str(mb_cfg.get("api_key") or os.environ.get("MALWAREBAZAAR_API_KEY") or "").strip()
-    misp_health = os.environ.get("MISP_HEALTH_URL", "http://127.0.0.1:8090/healthz")
-    misp_lookup_url = os.environ.get(
-        "MISP_LOOKUP_URL",
-        misp_health[:-8] + "/lookup" if misp_health.endswith("/healthz") else "http://127.0.0.1:8090/lookup",
-    )
-    misp_up = bool(misp_cfg.get("enabled", True)) and check_http(misp_health, timeout=1)
-
-    misp_cache = {}
-    mb_cache = {}
-    vt_fetched = {}
-    vt_calls = 0
-    mb_calls = 0
-
-    for f in files:
-        meta = _fleet_scan.classify_file_risk(f.get("path", ""))
-        f["ext"] = meta["ext"]
-        f["risky_ext"] = meta["risky_ext"]
-        f["double_ext"] = meta["double_ext"]
-        f["quarantined"] = meta["quarantined"]
-
-        h = str(f.get("sha256", "")).strip().lower()
-        if not h:
-            continue
-
-        # 1. VT_CACHE lokal
-        with _fleet_locks.VT_CACHE_LOCK:
-            vt_ent = VT_CACHE.get(h)
-        if isinstance(vt_ent, dict):
-            vt_mal = int(vt_ent.get("malicious", 0) or 0)
-            vt_stats = vt_ent.get("stats") or {}
-            vt_total = sum(int(v or 0) for v in vt_stats.values()) if isinstance(vt_stats, dict) else 0
-            f["vt_malicious"] = vt_mal
-            f["vt_total"] = vt_total
-            f["vt_status"] = "malicious" if vt_mal >= 1 else ("clean" if vt_ent.get("known") else "unknown")
-
-        # 2. MISP lokal untuk file berisiko atau baru (max 250 hash unik agar tetap cepat)
-        if misp_up and not meta["quarantined"] and (meta["risky_ext"] or meta["double_ext"] or f.get("new")):
-            if h not in misp_cache and len(misp_cache) < 250:
-                misp_cache[h] = _fleet_scan.lookup_misp_hash(h, misp_lookup_url)
-            misp_res = misp_cache.get(h) or {}
-            if misp_res.get("hit"):
-                f["misp_hit"] = True
-                f["misp_info"] = misp_res.get("event_info", "MISP IOC")
-
-        # 3. Active lookup MB/VT khusus file berisiko/double-extension yang belum dikenal VT_CACHE
-        if run_active_intel and not meta["quarantined"] and (meta["risky_ext"] or meta["double_ext"]):
-            if mb_cfg.get("enabled", True) and mb_key and h not in mb_cache and mb_calls < 10:
-                mb_cache[h] = _fleet_scan.lookup_malwarebazaar_hash(h, mb_key)
-                mb_calls += 1
-            mb_res = mb_cache.get(h) or {}
-            if mb_res.get("hit"):
-                f["mb_hit"] = True
-                f["mb_signature"] = mb_res.get("signature", "MalwareBazaar")
-
-            if (
-                vt_cfg.get("enabled", True)
-                and vt_key
-                and not isinstance(vt_ent, dict)
-                and h not in vt_fetched
-                and vt_calls < 4
-            ):
-                vt_res = _fleet_scan.lookup_virustotal_hash(h, vt_key)
-                vt_calls += 1
-                if vt_res.get("ok"):
-                    vt_fetched[h] = vt_res
-                    now_ts = time.time()
-                    vt_mal = int(vt_res.get("malicious", 0) or 0)
-                    known = bool(vt_res.get("found"))
-                    ent = {
-                        "stats": {"malicious": vt_mal, "undetected": max(0, int(vt_res.get("total", 0)) - vt_mal)} if known else None,
-                        "known": known,
-                        "malicious": vt_mal,
-                        "threat_label": "",
-                        "threat_categories": [],
-                        "stored_at": now_ts,
-                        "ttl": _vt_ttl_secs(vt_mal, known),
-                    }
-                    with _fleet_locks.VT_CACHE_LOCK:
-                        VT_CACHE[h] = ent
-                        VT_CACHE_STATS["stores"] += 1
-                    _vt_cache_save()
-            if h in vt_fetched:
-                vr = vt_fetched[h]
-                f["vt_malicious"] = int(vr.get("malicious", 0) or 0)
-                f["vt_total"] = int(vr.get("total", 0) or 0)
-                f["vt_status"] = str(vr.get("status", "unknown"))
-
-        f["threat_level"] = _fleet_scan.compute_threat_level(f)
-        f["malicious"] = f["threat_level"] == "malicious"
-
-    files.sort(key=_fleet_scan.file_sort_key)
-    malicious_hashes = sum(1 for f in files if f.get("malicious"))
-    risky_files = sum(1 for f in files if f.get("risky_ext") or f.get("double_ext"))
-    misp_hits = sum(1 for f in files if f.get("misp_hit"))
-    mb_hits = sum(1 for f in files if f.get("mb_hit"))
-
+    malicious_hashes = int(scan_meta.get("malicious_hashes", 0) or 0)
+    risky_files = int(scan_meta.get("risky_files", 0) or 0)
+    misp_hits = int(scan_meta.get("misp_hits", 0) or 0)
+    mb_hits = int(scan_meta.get("mb_hits", 0) or 0)
     ai_triage = scan_meta.get("ai_triage")
     analysis_status = "done"
 
-    if run_ai:
-        ai_cfg = _merge_ai_defaults(_get_system_setting("ai_config", DEFAULT_AI_CONFIG))
-        if not ai_cfg.get("enabled", True):
-            analysis_status = "skipped"
-            ai_triage = {
-                "verdict": "SKIPPED",
-                "risk_level": "HIGH" if malicious_hashes > 0 else ("MEDIUM" if risky_files > 0 else "LOW"),
-                "summary": "AI Reasoning Engine nonaktif di Settings. Klasifikasi ekstensi dan Threat Intel lokal tetap berjalan.",
-                "highlights": [],
-                "recommendations": [],
-                "generated_at": datetime.now(WITA).isoformat(),
-            }
-        else:
-            top_candidates = [
-                {
-                    "path": f.get("path"),
-                    "size": f.get("size"),
-                    "sha256": f.get("sha256"),
-                    "ext": f.get("ext", ""),
-                    "double_ext": bool(f.get("double_ext")),
-                    "new": bool(f.get("new")),
-                    "threat_level": f.get("threat_level"),
-                    "vt_malicious": int(f.get("vt_malicious", 0) or 0),
-                    "misp_hit": bool(f.get("misp_hit")),
-                    "mb_signature": f.get("mb_signature", ""),
-                }
-                for f in files[:25]
-            ]
-            prompt_payload = {
-                "agent_id": aid,
-                "agent_name": scan_meta.get("agent_name", ""),
-                "scan_path": scan_meta.get("path", ""),
-                "total_scanned": len(files),
-                "new_hashes": sum(1 for f in files if f.get("new")),
-                "malicious_intel_hits": malicious_hashes,
-                "risky_or_executable_files": risky_files,
-                "misp_hits": misp_hits,
-                "mb_hits": mb_hits,
-                "truncated_at_limit": bool(scan_meta.get("truncated")),
-                "prioritized_files_sample": top_candidates,
-            }
-            prompt = (
-                "Analisis hasil On-demand File Scan endpoint SOAR berikut dan kembalikan HANYA JSON valid dengan schema:\n"
-                '{"verdict":"CLEAN|REVIEW|THREAT","risk_level":"LOW|MEDIUM|HIGH|CRITICAL",'
-                '"summary":"ringkasan singkat 2-3 kalimat Bahasa Indonesia tanpa emoji atau em-dash",'
-                '"highlights":["maks 4 poin temuan spesifik"],'
-                '"recommendations":["maks 4 langkah mitigasi konkret untuk analis SOC"]}\n\n'
-                f"DATA_SCAN:\n{json.dumps(prompt_payload, ensure_ascii=False)}"
-            )
-            prov = str(ai_cfg.get("provider") or "google").strip().lower()
-            model_name = str(ai_cfg.get("model") or "").strip()
-            fb_cfg = {
-                "enabled": bool(ai_cfg.get("fallback_enabled", True)),
-                "provider": ai_cfg.get("fallback_provider"),
-                "model": ai_cfg.get("fallback_model"),
-                "base_url": ai_cfg.get("fallback_base_url"),
-                "saved_key_id": ai_cfg.get("fallback_saved_key_id"),
-            }
-            try:
-                tok_limit = max(450, min(1200, int(ai_cfg.get("max_tokens") or 600)))
-            except (TypeError, ValueError):
-                tok_limit = 600
-            ai_res = _test_ai_inference(
-                prov,
-                model_name,
-                prompt=prompt,
-                base_url=ai_cfg.get("custom_base_url"),
-                fallback_config=fb_cfg,
-                temperature=ai_cfg.get("temperature", 0.3),
-                max_tokens=tok_limit,
-                system_instruction=ai_cfg.get("system_instruction")
-                or "Kamu adalah analis SOC senior. Jawab hanya dalam format JSON valid berbahasa Indonesia yang ringkas dan akurat.",
-                target="auto",
-                saved_key_id=ai_cfg.get("primary_saved_key_id"),
-            )
-            if ai_res.get("success"):
-                parsed = _fleet_scan.parse_ai_triage_json(ai_res.get("response", ""))
-                verdict = str(parsed.get("verdict") or "REVIEW").upper()
-                if verdict not in ("CLEAN", "REVIEW", "THREAT"):
-                    verdict = "THREAT" if malicious_hashes > 0 else ("REVIEW" if risky_files > 0 else "CLEAN")
-                risk_lvl = str(parsed.get("risk_level") or "LOW").upper()
-                if risk_lvl not in ("LOW", "MEDIUM", "HIGH", "CRITICAL"):
-                    risk_lvl = "HIGH" if malicious_hashes > 0 else ("MEDIUM" if risky_files > 0 else "LOW")
+    try:
+        ti_cfg = _get_system_setting("threat_intel_config", DEFAULT_THREAT_INTEL_CONFIG)
+        sources = ti_cfg.get("sources") if isinstance(ti_cfg, dict) else {}
+        if not isinstance(sources, dict):
+            sources = {}
+        vt_cfg = sources.get("virustotal") or {}
+        mb_cfg = sources.get("malwarebazaar") or {}
+        misp_cfg = sources.get("misp") or {}
+
+        vt_key = str(vt_cfg.get("api_key") or os.environ.get("VIRUSTOTAL_API_KEY") or "").strip()
+        mb_key = str(mb_cfg.get("api_key") or os.environ.get("MALWAREBAZAAR_API_KEY") or "").strip()
+        misp_health = os.environ.get("MISP_HEALTH_URL", "http://127.0.0.1:8090/healthz")
+        misp_lookup_url = os.environ.get(
+            "MISP_LOOKUP_URL",
+            misp_health[:-8] + "/lookup" if misp_health.endswith("/healthz") else "http://127.0.0.1:8090/lookup",
+        )
+        misp_up = bool(misp_cfg.get("enabled", True)) and check_http(misp_health, timeout=1)
+
+        misp_cache = {}
+        mb_cache = {}
+        vt_fetched = {}
+        vt_calls = 0
+        mb_calls = 0
+
+        for f in files:
+            meta = _fleet_scan.classify_file_risk(f.get("path", ""))
+            f["ext"] = meta["ext"]
+            f["risky_ext"] = meta["risky_ext"]
+            f["double_ext"] = meta["double_ext"]
+            f["quarantined"] = meta["quarantined"]
+
+            h = str(f.get("sha256", "")).strip().lower()
+            if not h:
+                continue
+
+            # 1. VT_CACHE lokal (abaikan entri yang sudah kedaluwarsa TTL)
+            now_vt = time.time()
+            with _fleet_locks.VT_CACHE_LOCK:
+                vt_ent = VT_CACHE.get(h)
+                if isinstance(vt_ent, dict):
+                    if now_vt - float(vt_ent.get("stored_at", 0) or 0) >= float(vt_ent.get("ttl", 0) or 0):
+                        VT_CACHE.pop(h, None)
+                        vt_ent = None
+            if isinstance(vt_ent, dict):
+                vt_mal = int(vt_ent.get("malicious", 0) or 0)
+                vt_stats = vt_ent.get("stats") or {}
+                vt_total = sum(int(v or 0) for v in vt_stats.values()) if isinstance(vt_stats, dict) else 0
+                f["vt_malicious"] = vt_mal
+                f["vt_total"] = vt_total
+                f["vt_status"] = "malicious" if vt_mal >= 1 else ("clean" if vt_ent.get("known") else "unknown")
+
+            # 2. MISP lokal untuk file berisiko atau baru (max 250 hash unik agar tetap cepat)
+            if misp_up and not meta["quarantined"] and (meta["risky_ext"] or meta["double_ext"] or f.get("new")):
+                if h not in misp_cache and len(misp_cache) < 250:
+                    misp_cache[h] = _fleet_scan.lookup_misp_hash(h, misp_lookup_url)
+                misp_res = misp_cache.get(h) or {}
+                if misp_res.get("hit"):
+                    f["misp_hit"] = True
+                    f["misp_info"] = misp_res.get("event_info", "MISP IOC")
+
+            # 3. Active lookup MB/VT khusus file berisiko/double-extension yang belum dikenal VT_CACHE
+            if run_active_intel and not meta["quarantined"] and (meta["risky_ext"] or meta["double_ext"]):
+                if mb_cfg.get("enabled", True) and mb_key and h not in mb_cache and mb_calls < 10:
+                    mb_cache[h] = _fleet_scan.lookup_malwarebazaar_hash(h, mb_key)
+                    mb_calls += 1
+                mb_res = mb_cache.get(h) or {}
+                if mb_res.get("hit"):
+                    f["mb_hit"] = True
+                    f["mb_signature"] = mb_res.get("signature", "MalwareBazaar")
+
+                if (
+                    vt_cfg.get("enabled", True)
+                    and vt_key
+                    and not isinstance(vt_ent, dict)
+                    and h not in vt_fetched
+                    and vt_calls < 4
+                ):
+                    vt_res = _fleet_scan.lookup_virustotal_hash(h, vt_key)
+                    vt_calls += 1
+                    if vt_res.get("ok"):
+                        vt_fetched[h] = vt_res
+                        now_ts = time.time()
+                        vt_mal = int(vt_res.get("malicious", 0) or 0)
+                        known = bool(vt_res.get("found"))
+                        ent = {
+                            "stats": {"malicious": vt_mal, "undetected": max(0, int(vt_res.get("total", 0)) - vt_mal)} if known else None,
+                            "known": known,
+                            "malicious": vt_mal,
+                            "threat_label": "",
+                            "threat_categories": [],
+                            "stored_at": now_ts,
+                            "ttl": _vt_ttl_secs(vt_mal, known),
+                        }
+                        with _fleet_locks.VT_CACHE_LOCK:
+                            VT_CACHE[h] = ent
+                            VT_CACHE_STATS["stores"] += 1
+                        _vt_cache_save()
+                if h in vt_fetched:
+                    vr = vt_fetched[h]
+                    f["vt_malicious"] = int(vr.get("malicious", 0) or 0)
+                    f["vt_total"] = int(vr.get("total", 0) or 0)
+                    f["vt_status"] = str(vr.get("status", "unknown"))
+
+            f["threat_level"] = _fleet_scan.compute_threat_level(f)
+            f["malicious"] = f["threat_level"] == "malicious"
+
+        files.sort(key=_fleet_scan.file_sort_key)
+        malicious_hashes = sum(1 for f in files if f.get("malicious"))
+        risky_files = sum(1 for f in files if f.get("risky_ext") or f.get("double_ext"))
+        misp_hits = sum(1 for f in files if f.get("misp_hit"))
+        mb_hits = sum(1 for f in files if f.get("mb_hit"))
+
+        default_verdict = "THREAT" if malicious_hashes > 0 else ("REVIEW" if risky_files > 0 else "CLEAN")
+        default_risk = "HIGH" if malicious_hashes > 0 else ("MEDIUM" if risky_files > 0 else "LOW")
+
+        if run_ai:
+            ai_cfg = _merge_ai_defaults(_get_system_setting("ai_config", DEFAULT_AI_CONFIG))
+            if not ai_cfg.get("enabled", True):
+                analysis_status = "skipped"
                 ai_triage = {
-                    "verdict": verdict,
-                    "risk_level": risk_lvl,
-                    "summary": str(parsed.get("summary") or "").strip()[:800],
-                    "highlights": [str(x).strip()[:200] for x in (parsed.get("highlights") or []) if str(x).strip()][:5],
-                    "recommendations": [str(x).strip()[:200] for x in (parsed.get("recommendations") or []) if str(x).strip()][:5],
-                    "provider": ai_res.get("provider", prov),
-                    "model": ai_res.get("model", model_name),
-                    "latency_ms": ai_res.get("latency_ms", 0),
-                    "used_fallback": bool(ai_res.get("used_fallback", False)),
-                    "generated_at": datetime.now(WITA).isoformat(),
-                }
-                analysis_status = "done"
-            else:
-                analysis_status = "error"
-                ai_triage = {
-                    "verdict": "THREAT" if malicious_hashes > 0 else ("REVIEW" if risky_files > 0 else "CLEAN"),
-                    "risk_level": "HIGH" if malicious_hashes > 0 else ("MEDIUM" if risky_files > 0 else "LOW"),
-                    "summary": f"Triase AI belum tersedia ({ai_res.get('error', 'error')}). Ringkasan berbasis aturan & Threat Intel tetap diperbarui.",
+                    "verdict": "SKIPPED",
+                    "risk_level": default_risk,
+                    "summary": "AI Reasoning Engine nonaktif di Settings. Klasifikasi ekstensi dan Threat Intel lokal tetap berjalan.",
                     "highlights": [],
                     "recommendations": [],
-                    "error": str(ai_res.get("error") or ""),
                     "generated_at": datetime.now(WITA).isoformat(),
                 }
+            else:
+                top_candidates = [
+                    {
+                        "path": f.get("path"),
+                        "size": f.get("size"),
+                        "sha256": f.get("sha256"),
+                        "ext": f.get("ext", ""),
+                        "double_ext": bool(f.get("double_ext")),
+                        "new": bool(f.get("new")),
+                        "threat_level": f.get("threat_level"),
+                        "vt_malicious": int(f.get("vt_malicious", 0) or 0),
+                        "misp_hit": bool(f.get("misp_hit")),
+                        "mb_signature": f.get("mb_signature", ""),
+                    }
+                    for f in files[:25]
+                ]
+                prompt_payload = {
+                    "agent_id": aid,
+                    "agent_name": scan_meta.get("agent_name", ""),
+                    "scan_path": scan_meta.get("path", ""),
+                    "total_scanned": len(files),
+                    "new_hashes": sum(1 for f in files if f.get("new")),
+                    "malicious_intel_hits": malicious_hashes,
+                    "risky_or_executable_files": risky_files,
+                    "misp_hits": misp_hits,
+                    "mb_hits": mb_hits,
+                    "truncated_at_limit": bool(scan_meta.get("truncated")),
+                    "prioritized_files_sample": top_candidates,
+                }
+                prompt = (
+                    "Analisis hasil On-demand File Scan endpoint SOAR berikut dan kembalikan HANYA JSON valid dengan schema:\n"
+                    '{"verdict":"CLEAN|REVIEW|THREAT","risk_level":"LOW|MEDIUM|HIGH|CRITICAL",'
+                    '"summary":"ringkasan singkat 2-3 kalimat Bahasa Indonesia tanpa emoji atau em-dash",'
+                    '"highlights":["maks 4 poin temuan spesifik"],'
+                    '"recommendations":["maks 4 langkah mitigasi konkret untuk analis SOC"]}\n\n'
+                    f"DATA_SCAN:\n{json.dumps(prompt_payload, ensure_ascii=False)}"
+                )
+                prov = str(ai_cfg.get("provider") or "google").strip().lower()
+                model_name = str(ai_cfg.get("model") or "").strip()
+                fb_cfg = {
+                    "enabled": bool(ai_cfg.get("fallback_enabled", True)),
+                    "provider": ai_cfg.get("fallback_provider"),
+                    "model": ai_cfg.get("fallback_model"),
+                    "base_url": ai_cfg.get("fallback_base_url"),
+                    "saved_key_id": ai_cfg.get("fallback_saved_key_id"),
+                }
+                try:
+                    tok_limit = max(450, min(1200, int(ai_cfg.get("max_tokens") or 600)))
+                except (TypeError, ValueError):
+                    tok_limit = 600
+                ai_res = _test_ai_inference(
+                    prov,
+                    model_name,
+                    prompt=prompt,
+                    base_url=ai_cfg.get("custom_base_url"),
+                    fallback_config=fb_cfg,
+                    temperature=ai_cfg.get("temperature", 0.3),
+                    max_tokens=tok_limit,
+                    system_instruction=ai_cfg.get("system_instruction")
+                    or "Kamu adalah analis SOC senior. Jawab hanya dalam format JSON valid berbahasa Indonesia yang ringkas dan akurat.",
+                    target="auto",
+                    saved_key_id=ai_cfg.get("primary_saved_key_id"),
+                )
+                if ai_res.get("success"):
+                    parsed = _fleet_scan.parse_ai_triage_json(ai_res.get("response", ""))
+                    raw_verdict = str(parsed.get("verdict") or "").strip().upper()
+                    verdict = raw_verdict if raw_verdict in ("CLEAN", "REVIEW", "THREAT") else default_verdict
+                    raw_risk = str(parsed.get("risk_level") or "").strip().upper()
+                    risk_lvl = raw_risk if raw_risk in ("LOW", "MEDIUM", "HIGH", "CRITICAL") else default_risk
+                    ai_triage = {
+                        "verdict": verdict,
+                        "risk_level": risk_lvl,
+                        "summary": str(parsed.get("summary") or "").strip()[:800],
+                        "highlights": [str(x).strip()[:200] for x in (parsed.get("highlights") or []) if str(x).strip()][:5],
+                        "recommendations": [str(x).strip()[:200] for x in (parsed.get("recommendations") or []) if str(x).strip()][:5],
+                        "provider": ai_res.get("provider", prov),
+                        "model": ai_res.get("model", model_name),
+                        "latency_ms": ai_res.get("latency_ms", 0),
+                        "used_fallback": bool(ai_res.get("used_fallback", False)),
+                        "generated_at": datetime.now(WITA).isoformat(),
+                    }
+                    analysis_status = "done"
+                else:
+                    analysis_status = "error"
+                    ai_triage = {
+                        "verdict": default_verdict,
+                        "risk_level": default_risk,
+                        "summary": f"Triase AI belum tersedia ({ai_res.get('error', 'error')}). Ringkasan berbasis aturan & Threat Intel tetap diperbarui.",
+                        "highlights": [],
+                        "recommendations": [],
+                        "error": str(ai_res.get("error") or ""),
+                        "generated_at": datetime.now(WITA).isoformat(),
+                    }
+    except Exception as exc:
+        analysis_status = "error"
+        ai_triage = {
+            "verdict": "THREAT" if malicious_hashes > 0 else ("REVIEW" if risky_files > 0 else "CLEAN"),
+            "risk_level": "HIGH" if malicious_hashes > 0 else ("MEDIUM" if risky_files > 0 else "LOW"),
+            "summary": f"Analisis scan gagal diselesaikan ({type(exc).__name__}: {str(exc)[:180]}).",
+            "highlights": [],
+            "recommendations": [],
+            "error": str(exc)[:300],
+            "generated_at": datetime.now(WITA).isoformat(),
+        }
 
     with _fleet_locks.SCAN_LOCK:
-        target = SCAN_RESULTS.get(aid) or dict(scan_meta)
+        latest = SCAN_RESULTS.get(aid)
+        if latest and int(latest.get("scan_gen") or 0) != curr_gen:
+            return None
+        target = latest or dict(scan_meta)
         target.update(
             {
                 "malicious_hashes": malicious_hashes,
@@ -1498,6 +1562,7 @@ def _run_scan_enrichment_and_ai(aid, run_active_intel=True, run_ai=True):
                 "analysis_status": analysis_status,
                 "ai_triage": ai_triage,
                 "files": files,
+                "scan_gen": curr_gen,
             }
         )
         SCAN_RESULTS[aid] = target
@@ -1517,10 +1582,10 @@ def _run_scan_enrichment_and_ai(aid, run_active_intel=True, run_ai=True):
     return snapshot
 
 
-def _trigger_scan_analysis_async(aid):
+def _trigger_scan_analysis_async(aid, expected_gen=None):
     t = threading.Thread(
         target=_run_scan_enrichment_and_ai,
-        args=(aid, True, True),
+        args=(aid, True, True, expected_gen),
         daemon=True,
     )
     t.start()
@@ -1985,31 +2050,30 @@ def _init_default_users(conn):
             init_pw = secrets.token_urlsafe(18)
             generated = True
         now_iso = datetime.now(WITA).isoformat()
-        conn.execute(
-            """INSERT INTO users (id, username, password_hash, role, email, name, created_at, active)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
-            ("usr_admin", "admin", _hash_password(init_pw), "admin", admin_email, "SOAR Administrator", now_iso),
-        )
         if generated:
             cred_path = os.path.join(
                 os.path.dirname(os.path.abspath(EVENTS_DB)),
                 ".bootstrap-admin-credentials",
             )
-            try:
-                fd = os.open(cred_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as cf:
-                    cf.write(f"username=admin\nemail={admin_email}\npassword={init_pw}\n")
-                os.chmod(cred_path, 0o600)
-                print(
-                    f"BOOTSTRAP ADMIN GENERATED: username=admin email={admin_email} credentials_file={cred_path}",
-                    flush=True,
-                )
-            except Exception:
-                print(
-                    f"BOOTSTRAP ADMIN GENERATED: username=admin email={admin_email} (set FLEET_BOOTSTRAP_ADMIN_PASSWORD to override)",
-                    flush=True,
-                )
+            fd = os.open(cred_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as cf:
+                cf.write(f"username=admin\nemail={admin_email}\npassword={init_pw}\n")
+            os.chmod(cred_path, 0o600)
+            conn.execute(
+                """INSERT INTO users (id, username, password_hash, role, email, name, created_at, active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
+                ("usr_admin", "admin", _hash_password(init_pw), "admin", admin_email, "SOAR Administrator", now_iso),
+            )
+            print(
+                f"BOOTSTRAP ADMIN GENERATED: username=admin email={admin_email} credentials_file={cred_path}",
+                flush=True,
+            )
         else:
+            conn.execute(
+                """INSERT INTO users (id, username, password_hash, role, email, name, created_at, active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
+                ("usr_admin", "admin", _hash_password(init_pw), "admin", admin_email, "SOAR Administrator", now_iso),
+            )
             print(f"default admin initialized: username=admin email={admin_email}", flush=True)
     except Exception as e:
         print(f"init_default_users error: {e}", flush=True)
@@ -2315,7 +2379,8 @@ def _user_mfa_setup_start(username="", email="", issuer=_fleet_totp.DEFAULT_ISSU
 
 
 def _user_mfa_setup_confirm(username="", email="", code="", now=None):
-    with closing(_db()) as conn, conn:
+    with _fleet_locks.MFA_LOCK, closing(_db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = _user_find_by_identity(conn, username=username, email=email)
         if not row:
             raise ValueError("Akun pengguna tidak ditemukan")
@@ -2380,20 +2445,24 @@ def _verify_user_mfa_row(conn, row, code, now=None):
             return True, {"method": "totp", "recovery_remaining": len(hashes)}, None
         return False, None, "Kode Authenticator tidak valid atau sudah dipakai"
 
-    hashes = _parse_recovery_hashes(row["totp_recovery_hashes"])
+    raw_hashes = row["totp_recovery_hashes"] or ""
+    hashes = _parse_recovery_hashes(raw_hashes)
     matched, remaining = _fleet_totp.verify_and_consume_recovery_code(hashes, code)
     if matched:
-        conn.execute(
-            "UPDATE users SET totp_recovery_hashes = ? WHERE id = ?",
-            (json.dumps(remaining), row["id"]),
+        cur = conn.execute(
+            "UPDATE users SET totp_recovery_hashes = ? WHERE id = ? AND COALESCE(totp_recovery_hashes, '') = ?",
+            (json.dumps(remaining), row["id"], raw_hashes),
         )
-        return True, {"method": "recovery", "recovery_remaining": len(remaining)}, None
+        if cur.rowcount == 1:
+            return True, {"method": "recovery", "recovery_remaining": len(remaining)}, None
+        return False, None, "Recovery code sudah dipakai"
 
     return False, None, "Kode Authenticator atau recovery code tidak valid"
 
 
 def _user_mfa_verify(username="", email="", code="", complete_login=False, now=None):
-    with closing(_db()) as conn, conn:
+    with _fleet_locks.MFA_LOCK, closing(_db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = _user_find_by_identity(conn, username=username, email=email)
         if not row:
             return False, None, "Akun pengguna tidak ditemukan"
@@ -2417,7 +2486,8 @@ def _user_mfa_verify(username="", email="", code="", complete_login=False, now=N
 
 
 def _user_mfa_disable(username="", email="", user_id="", code="", admin_override=False, now=None):
-    with closing(_db()) as conn, conn:
+    with _fleet_locks.MFA_LOCK, closing(_db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = _user_find_by_identity(conn, username=username, email=email, user_id=user_id)
         if not row:
             raise ValueError("Akun pengguna tidak ditemukan")
@@ -2442,7 +2512,8 @@ def _user_mfa_disable(username="", email="", user_id="", code="", admin_override
 
 
 def _user_mfa_regenerate_recovery(username="", email="", code="", now=None):
-    with closing(_db()) as conn, conn:
+    with _fleet_locks.MFA_LOCK, closing(_db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = _user_find_by_identity(conn, username=username, email=email)
         if not row:
             raise ValueError("Akun pengguna tidak ditemukan")
@@ -4665,6 +4736,17 @@ class Handler(BaseHTTPRequestHandler):
             with _fleet_locks.SCAN_LOCK:
                 if aid:
                     scan_data = SCAN_RESULTS.get(aid)
+                    if scan_data is None:
+                        loaded_scan = _scan_store_get(aid)
+                        if loaded_scan is not None:
+                            if loaded_scan.get("analysis_status") == "running":
+                                loaded_scan["analysis_status"] = "error"
+                            SCAN_RESULTS[aid] = loaded_scan
+                            _SCAN_GENERATIONS[aid] = max(
+                                int(_SCAN_GENERATIONS.get(aid, 0) or 0),
+                                int(loaded_scan.get("scan_gen") or 0),
+                            )
+                            scan_data = loaded_scan
                     self._json(200, {"agent_id": aid, "scan": scan_data})
                 else:
                     scans = {
@@ -5285,6 +5367,11 @@ class Handler(BaseHTTPRequestHandler):
                             KNOWN_HASHES.pop(k, None)
                     files.sort(key=_fleet_scan.file_sort_key)
                     scanned = len(files)
+                    next_gen = max(
+                        int(_SCAN_GENERATIONS.get(aid, 0) or 0),
+                        int((SCAN_RESULTS.get(aid) or {}).get("scan_gen") or 0),
+                    ) + 1
+                    _SCAN_GENERATIONS[aid] = next_gen
                     result = {
                         "agent_id": aid,
                         "agent_name": str(j.get("agent_name", "")),
@@ -5305,13 +5392,14 @@ class Handler(BaseHTTPRequestHandler):
                         "analysis_status": "running" if async_enabled else "idle",
                         "ai_triage": None,
                         "files": files,
+                        "scan_gen": next_gen,
                     }
                     SCAN_RESULTS[aid] = result
                     SCAN_HISTORY.append({k: v for k, v in result.items() if k != "files"})
                     del SCAN_HISTORY[:-SCAN_HISTORY_MAX]
                 _scan_store_save(result, seen_hashes=seen_batch, now_ts=now)
                 if async_enabled:
-                    _trigger_scan_analysis_async(aid)
+                    _trigger_scan_analysis_async(aid, next_gen)
                 self._json(
                     200,
                     {"status": "ok", "scan": {k: v for k, v in result.items() if k != "files"}},
@@ -5319,7 +5407,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._json(400, {"error": str(e)})
         elif parsed.path == "/api/scan-results/analyze":
-            ok, _ = self._require_command_or_scope("write:actions")
+            ok, key_info = self._require_command_or_scope("write:actions")
             if not ok:
                 return
             j, err = self._read_json(max_bytes=4096)
@@ -5332,6 +5420,18 @@ class Handler(BaseHTTPRequestHandler):
             enriched = _run_scan_enrichment_and_ai(aid, run_active_intel=True, run_ai=True)
             if not enriched:
                 self._json(404, {"error": "Belum ada hasil scan untuk agent ini"})
+                return
+            scopes = key_info.get("scopes", []) if isinstance(key_info, dict) else []
+            can_read_details = (key_info is None) or ("*" in scopes) or ("read:fleet" in scopes)
+            if not can_read_details:
+                self._json(
+                    200,
+                    {
+                        "status": "ok",
+                        "agent_id": aid,
+                        "analysis_status": enriched.get("analysis_status", "done"),
+                    },
+                )
                 return
             self._json(200, {"status": "ok", "scan": enriched})
         elif parsed.path == "/api/keys":

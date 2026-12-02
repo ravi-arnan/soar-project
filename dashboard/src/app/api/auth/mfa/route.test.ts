@@ -260,3 +260,61 @@ test("MFA setup rate limits repeated failed disable attempts", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("Cloudflare Access fails closed when MFA status lookup fails and does not cache stale in-flight lookup", async () => {
+  process.env.ALLOW_UNVERIFIED_CF_HEADERS = "true";
+  process.env.ADMIN_EMAIL = "admin@example.com";
+  clearAllCachedEmailSessions();
+
+  const originalFetch = globalThis.fetch;
+  let mode: "fail" | "stale_race" | "fresh" = "fail";
+  const pendingResolvers: Array<() => void> = [];
+  let lookupCount = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/auth/mfa/status")) {
+      if (mode === "fail") {
+        return Response.json({ error: "backend down" }, { status: 500 });
+      }
+      lookupCount += 1;
+      if (mode === "stale_race" && lookupCount === 1) {
+        await new Promise<void>((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+        return Response.json({ exists: true, totp_enabled: false, recovery_remaining: 0 });
+      }
+      return Response.json({ exists: true, totp_enabled: true, recovery_remaining: 8 });
+    }
+    if (url.endsWith("/api/users")) {
+      return Response.json({ success: true });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    // 1. Backend MFA status error -> fail closed
+    const reqFail = new Request("http://dashboard.test/api/fleet", {
+      headers: { "cf-access-authenticated-user-email": "admin@example.com" },
+    });
+    const failedState = await resolveSessionState(reqFail, validSecret);
+    assert.equal(failedState.user, null);
+    assert.equal(failedState.authSource, null);
+
+    // 2. Stale in-flight lookup invalidated mid-flight must not poison cache
+    mode = "stale_race";
+    const slowPromise = resolveSessionState(reqFail, validSecret);
+    // Allow fetch to start and suspend before invalidating
+    await new Promise((r) => setTimeout(r, 15));
+    clearCachedEmailSession("admin@example.com");
+    mode = "fresh";
+    pendingResolvers.shift()?.();
+    await slowPromise;
+
+    const freshState = await resolveSessionState(reqFail, validSecret);
+    assert.equal(freshState.mfaPending, true);
+    assert.equal(freshState.user?.totpEnabled, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

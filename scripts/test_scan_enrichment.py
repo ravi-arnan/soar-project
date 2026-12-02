@@ -5,9 +5,14 @@ import importlib.util
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
+import urllib.error
+import urllib.request
 from contextlib import closing
 from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -204,6 +209,137 @@ class TestScanPersistenceAndAi(unittest.TestCase):
         self.assertIn("cmd-done-1", by_id)
         self.assertFalse(by_id["cmd-done-1"]["active"])
         self.assertEqual(by_id["cmd-done-1"]["status"], "succeeded")
+
+    def test_03_stale_scan_worker_and_expired_vt_and_missing_ai_fields(self):
+        h_exp = "c" * 64
+        with fm._fleet_locks.VT_CACHE_LOCK:
+            fm.VT_CACHE[h_exp] = {
+                "stats": {"malicious": 0, "undetected": 50},
+                "known": True,
+                "malicious": 0,
+                "stored_at": time.time() - 999999,
+                "ttl": 60,
+            }
+        scan_gen2 = {
+            "agent_id": "012",
+            "agent_name": "node-12",
+            "path": "/tmp",
+            "trigger": "on-demand",
+            "started": "2026-12-02T10:00:00+08:00",
+            "finished": "2026-12-02T10:00:05+08:00",
+            "elapsed_ms": 100,
+            "scanned": 1,
+            "new_hashes": 1,
+            "known_hashes": 0,
+            "malicious_hashes": 0,
+            "risky_files": 1,
+            "total_bytes": 100,
+            "truncated": False,
+            "analysis_status": "idle",
+            "ai_triage": None,
+            "scan_gen": 2,
+            "files": [{"path": "/tmp/drop.exe", "size": 100, "sha256": h_exp, "new": True}],
+        }
+        with fm._fleet_locks.SCAN_LOCK:
+            fm.SCAN_RESULTS["012"] = scan_gen2
+            fm._SCAN_GENERATIONS["012"] = 2
+        fm._scan_store_save(scan_gen2)
+
+        # Stale worker with expected_gen=1 must not overwrite gen=2
+        stale = fm._run_scan_enrichment_and_ai("012", run_active_intel=False, run_ai=False, expected_gen=1)
+        self.assertIsNone(stale)
+
+        # Current worker evicts expired VT entry, queries VT, and falls back to rule-based verdict when AI omits fields
+        with (
+            mock.patch.object(fm, "check_http", return_value=False),
+            mock.patch.object(
+                fm._fleet_scan,
+                "lookup_virustotal_hash",
+                return_value={"ok": True, "found": True, "malicious": 12, "total": 70, "status": "malicious"},
+            ),
+            mock.patch.object(
+                fm,
+                "_test_ai_inference",
+                return_value={
+                    "success": True,
+                    "provider": "google",
+                    "model": "gemini-2.5-flash",
+                    "latency_ms": 120,
+                    "response": json.dumps({"summary": "Perlu perhatian"}),
+                },
+            ),
+            mock.patch.dict(os.environ, {"VIRUSTOTAL_API_KEY": "vt-test-key"}),
+        ):
+            res = fm._run_scan_enrichment_and_ai("012", run_active_intel=True, run_ai=True, expected_gen=2)
+
+        self.assertIsNotNone(res)
+        self.assertEqual(res["malicious_hashes"], 1)
+        self.assertEqual(res["ai_triage"]["verdict"], "THREAT")
+        self.assertEqual(res["ai_triage"]["risk_level"], "HIGH")
+
+        # Unhandled exception sets terminal error status
+        with mock.patch.object(fm, "_get_system_setting", side_effect=RuntimeError("db error")):
+            err_res = fm._run_scan_enrichment_and_ai("012", run_active_intel=False, run_ai=True, expected_gen=2)
+        self.assertEqual(err_res["analysis_status"], "error")
+
+    def test_04_analyze_scope_and_db_fallback_for_many_agents(self):
+        write_only = fm._api_key_create("writer-only", ["write:actions"])
+        read_write = fm._api_key_create("reader-writer", ["write:actions", "read:fleet"])
+        scan_055 = {
+            "agent_id": "055",
+            "agent_name": "node-55",
+            "path": "/tmp",
+            "trigger": "on-demand",
+            "started": "2026-12-02T11:00:00+08:00",
+            "finished": "2026-12-02T11:00:01+08:00",
+            "elapsed_ms": 50,
+            "scanned": 1,
+            "new_hashes": 0,
+            "known_hashes": 1,
+            "malicious_hashes": 0,
+            "risky_files": 0,
+            "total_bytes": 10,
+            "truncated": False,
+            "analysis_status": "done",
+            "ai_triage": None,
+            "scan_gen": 1,
+            "files": [{"path": "/tmp/secret.txt", "size": 10, "sha256": "d" * 64, "new": False}],
+        }
+        fm._scan_store_save(scan_055)
+        with fm._fleet_locks.SCAN_LOCK:
+            fm.SCAN_RESULTS.pop("055", None)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), fm.Handler)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            def call_api(method, path, token, payload=None):
+                headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+                data = None
+                if payload is not None:
+                    headers["Content-Type"] = "application/json"
+                    data = json.dumps(payload).encode("utf-8")
+                req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=headers, method=method)
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+
+            st_get, body_get = call_api("GET", "/api/scan-results?agent_id=055", read_write["token"])
+            self.assertEqual(st_get, 200)
+            self.assertEqual(body_get["scan"]["agent_id"], "055")
+
+            with mock.patch.object(fm, "_run_scan_enrichment_and_ai", return_value=scan_055):
+                st_wo, body_wo = call_api("POST", "/api/scan-results/analyze", write_only["token"], {"agent_id": "055"})
+                self.assertEqual(st_wo, 200)
+                self.assertNotIn("scan", body_wo)
+                self.assertEqual(body_wo["agent_id"], "055")
+
+                st_rw, body_rw = call_api("POST", "/api/scan-results/analyze", read_write["token"], {"agent_id": "055"})
+                self.assertEqual(st_rw, 200)
+                self.assertIn("scan", body_rw)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
