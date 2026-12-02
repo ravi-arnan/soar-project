@@ -135,6 +135,20 @@ class TestProcessChainRules(unittest.TestCase):
         for cmd in negative_cmds:
             self.assertFalse(re.search(cmd_re, cmd), f"False positive pada scheduled task benign: {cmd}")
 
+    def test_n8n_cabang_chain_covers_all_rule_ids(self):
+        """Pastikan node 'Cabang Chain?' di deteksi-malware.json mencakup 110001..110099."""
+        import json
+
+        wf_path = os.path.join(HERE, "..", "n8n-workflows", "deteksi-malware.json")
+        with open(wf_path, encoding="utf-8") as f:
+            wf = json.load(f)
+        nodes = {n["name"]: n for n in wf.get("nodes", [])}
+        self.assertIn("Cabang Chain?", nodes)
+        expr = nodes["Cabang Chain?"]["parameters"]["conditions"]["conditions"][0]["leftValue"]
+        self.assertIn("110001", expr)
+        self.assertIn("110099", expr)
+        self.assertNotIn("110018", expr)
+
 
 if __name__ == "__main__":
     unittest.main()
