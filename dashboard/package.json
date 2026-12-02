@@ -18,16 +18,17 @@
     "test:placeholder": "node --test --experimental-strip-types src/app/api/commands/placeholder.test.ts",
     "test:events": "node --test --experimental-strip-types src/lib/fleet.test.ts",
     "test:2fa": "node --test --experimental-strip-types src/app/api/auth/2fa/route.test.ts",
+    "test:mfa": "node --test --experimental-strip-types src/app/api/auth/mfa/route.test.ts",
     "test:logout": "node --test --experimental-strip-types src/app/api/auth/logout/route.test.ts",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "check": "npm run test:commands && npm run test:placeholder && npm run test:events && npm run test:session && npm run test:session-rate && npm run test:rbac && npm run test:2fa && npm run test:logout && npm run lint && npm run typecheck && npm run build"
+    "check": "npm run test:commands && npm run test:placeholder && npm run test:events && npm run test:session && npm run test:session-rate && npm run test:rbac && npm run test:2fa && npm run test:mfa && npm run test:logout && npm run lint && npm run typecheck && npm run build"
   },
   "dependencies": {
     "next": "16.3.6",
+    "qrcode-generator": "^2.0.4",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "shadcn": "^4.1.0",
     "tw-animate-css": "^1.4.0"
   },
   "devDependencies": {
@@ -37,6 +38,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9.39.5",
     "eslint-config-next": "16.3.0",
+    "shadcn": "^4.1.0",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

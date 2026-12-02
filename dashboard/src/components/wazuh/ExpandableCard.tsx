@@ -58,7 +58,7 @@ export const ExpandableCard = React.memo(function ExpandableCard({
           aria-label={title}
         >
           <div
-            className="bg-white border border-[#D3DAE6] rounded-[4px] shadow-xl w-[94vw] max-w-[1600px] min-h-[72vh] max-h-[92vh] flex flex-col p-5 lg:p-7"
+            className="bg-white border border-[#D3DAE6] rounded-[4px] shadow-xl w-[94vw] max-w-[1440px] max-h-[90vh] flex flex-col p-5 lg:p-7"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-4 border-b border-[#D3DAE6] pb-3 shrink-0">

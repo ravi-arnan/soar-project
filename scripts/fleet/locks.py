@@ -14,6 +14,7 @@ WAZUH_LOCK = threading.RLock()
 CF_SYNC_LOCK = threading.RLock()
 API_KEY_TOUCH_LOCK = threading.RLock()
 EVENTS_LOCK = threading.RLock()
+MFA_LOCK = threading.RLock()
 
 
 def atomic_write_json(path, payload):

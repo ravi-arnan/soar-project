@@ -14,6 +14,8 @@ export interface UserItem {
   created_at: string;
   last_login_at: string | null;
   active: boolean;
+  totp_enabled?: boolean;
+  totp_enabled_at?: string | null;
 }
 
 export interface CloudflareSyncInfo {
@@ -58,6 +60,8 @@ export function UserManagementView() {
   const [selectedUser, setSelectedUser] = useState<UserItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<UserItem | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [resetMfaTarget, setResetMfaTarget] = useState<UserItem | null>(null);
+  const [isResettingMfa, setIsResettingMfa] = useState(false);
 
   // Form State
   const [formUsername, setFormUsername] = useState('');
@@ -305,6 +309,31 @@ export function UserManagementView() {
     }
   };
 
+  const executeResetMfa = async () => {
+    if (!resetMfaTarget) return;
+    setIsResettingMfa(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reset_mfa', id: resetMfaTarget.id }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setError(data.error || 'Gagal mereset MFA pengguna');
+        return;
+      }
+      setSuccessMsg(`MFA Authenticator untuk '${resetMfaTarget.username}' berhasil direset.`);
+      setResetMfaTarget(null);
+      fetchUsers();
+    } catch (err) {
+      setError(`Gagal mereset MFA: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIsResettingMfa(false);
+    }
+  };
+
   const openEditModal = (user: UserItem) => {
     setSelectedUser(user);
     setFormUsername(user.username);
@@ -543,6 +572,7 @@ export function UserManagementView() {
                 <th className="py-2.5 px-4">Email (Cloudflare Access)</th>
                 <th className="py-2.5 px-4">Role</th>
                 <th className="py-2.5 px-4">Status</th>
+                <th className="py-2.5 px-4">MFA</th>
                 <th className="py-2.5 px-4">Terakhir Login</th>
                 <th className="py-2.5 px-4">Dibuat Pada</th>
                 <th className="py-2.5 px-4 text-right">Actions</th>
@@ -551,7 +581,7 @@ export function UserManagementView() {
             <tbody className="divide-y divide-[#E9EDF3]">
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-[#535966]">
+                  <td colSpan={9} className="py-8 text-center text-[#535966]">
                     <div className="flex items-center justify-center gap-2">
                       <WuiIcon type="refresh" size="m" className="animate-spin text-[#006BB4]" />
                       <span>Memuat data pengguna...</span>
@@ -560,7 +590,7 @@ export function UserManagementView() {
                 </tr>
               ) : filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-[#69707D]">
+                  <td colSpan={9} className="py-8 text-center text-[#69707D]">
                     Tidak ada pengguna yang cocok dengan kriteria pencarian.
                   </td>
                 </tr>
@@ -578,6 +608,9 @@ export function UserManagementView() {
                     <td className="py-2.5 px-4 text-[12px] font-medium text-[#1A1C21]">
                       {u.active ? 'Aktif' : 'Nonaktif'}
                     </td>
+                    <td className={`py-2.5 px-4 text-[12px] font-medium ${u.totp_enabled ? 'text-[#017D73]' : 'text-[#69707D]'}`}>
+                      {u.totp_enabled ? 'TOTP Aktif' : 'Nonaktif'}
+                    </td>
                     <td className="py-2.5 px-4 text-[#535966] font-mono tabular-nums text-[11px]">
                       {u.last_login_at ? formatWazuhTime(u.last_login_at) : 'Belum pernah'}
                     </td>
@@ -586,6 +619,16 @@ export function UserManagementView() {
                     </td>
                     <td className="py-2.5 px-4 text-right">
                       <div className="flex items-center justify-end gap-1">
+                        {u.totp_enabled && (
+                          <button
+                            type="button"
+                            onClick={() => setResetMfaTarget(u)}
+                            className="p-1.5 rounded-[4px] text-[#535966] hover:text-[#B25E09] hover:bg-[#FEF6E8] transition-colors cursor-pointer"
+                            title="Reset MFA Authenticator"
+                          >
+                            <WuiIcon type="lock" size="s" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openEditModal(u)}
@@ -868,6 +911,46 @@ export function UserManagementView() {
               <div><span className="text-[#69707D]">Email:</span> {deleteTarget.email || '-'}</div>
               <div><span className="text-[#69707D]">User ID:</span> {deleteTarget.id}</div>
             </div>
+          </div>
+        </WuiModal>
+      )}
+
+      {/* Reset MFA Confirmation Modal */}
+      {resetMfaTarget && (
+        <WuiModal
+          title={
+            <>
+              <WuiIcon type="lock" size="m" className="text-[#B25E09]" />
+              <span>Reset MFA Authenticator</span>
+            </>
+          }
+          onClose={() => setResetMfaTarget(null)}
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={() => setResetMfaTarget(null)}
+                className="px-3 py-1.5 border border-[#D3DAE6] rounded-[4px] text-[12px] font-medium text-[#535966] hover:bg-[#FAFBFD] transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={executeResetMfa}
+                disabled={isResettingMfa}
+                className="px-3 py-1.5 rounded-[4px] text-[12px] font-semibold text-white bg-[#B25E09] hover:bg-[#914C07] transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isResettingMfa ? <WuiIcon type="refresh" size="s" className="animate-spin" /> : null}
+                <span>Reset MFA</span>
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <p className="text-[12px] text-[#535966] leading-relaxed">
+              Apakah Anda yakin ingin menonaktifkan dan menghapus secret TOTP Authenticator milik{' '}
+              <strong className="text-[#1A1C21]">{resetMfaTarget.username}</strong>? Gunakan hanya jika perangkat Authenticator pengguna hilang atau perlu didaftarkan ulang.
+            </p>
           </div>
         </WuiModal>
       )}

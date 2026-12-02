@@ -8,9 +8,10 @@ import { ExpandableCard } from './ExpandableCard';
 import { AgentCredentialLifecyclePanel, CommandQueueHistoryPanel } from './AuditAndCommandsView';
 import { PeriodFilter } from './PeriodFilter';
 import { useAuth } from '../AuthContext';
-import { HostRiskBadge, WuiHealth } from '../wui/WuiPrimitives';
+import { HostRiskBadge, WuiBadge, WuiCallOut, WuiHealth } from '../wui/WuiPrimitives';
+import { WuiIcon } from '../wui/WuiIcon';
 import { useEventHistory, periodToWindow } from '@/lib/fleet';
-import type { FleetAgent, FleetEvent, FleetScanResult, PeriodValue } from '@/lib/fleet';
+import type { FleetAgent, FleetEvent, FleetScanFile, FleetScanResult, PeriodValue } from '@/lib/fleet';
 
 interface AgentDetailViewProps {
   agentId?: string;
@@ -94,7 +95,7 @@ function ResourceChart({ agentId }: { agentId: string }) {
   return (
     <div className="space-y-2">
       <div className="relative">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-32 select-none overflow-visible">
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto max-h-[340px] select-none overflow-visible">
           <defs>
             <linearGradient id="cpuGradient" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#006BB4" stopOpacity="0.22" />
@@ -265,22 +266,97 @@ function QuarantinePanel({ agentId, canQuarantine, events }: { agentId: string; 
   );
 }
 
-/** Kartu scan on-demand: antre scan folder + ringkasan hasil terakhir. */
-function ScanPanel({ agentId, canScan, watchPaths }: { agentId: string; canScan: boolean; watchPaths?: string[] }) {
+function formatFileSize(bytes: number): string {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function scanStatusMeta(f: FleetScanFile): { label: string; cls: string } {
+  if (f.quarantined) return { label: 'dikarantina', cls: 'text-[#69707D]' };
+  if (f.threat_level === 'malicious' || f.malicious) {
+    return { label: 'terdeteksi', cls: 'text-[#BD271E] font-semibold' };
+  }
+  if (f.double_ext) return { label: 'double-ext', cls: 'text-[#BD271E] font-semibold' };
+  if (f.threat_level === 'suspicious' || f.risky_ext) {
+    return { label: 'berisiko', cls: 'text-[#935E00] font-medium' };
+  }
+  if (f.new) return { label: 'baru', cls: 'text-[#006BB4] font-medium' };
+  return { label: 'dikenal', cls: 'text-[#69707D]' };
+}
+
+function scanIntelLabel(f: FleetScanFile): string {
+  const parts: string[] = [];
+  if (typeof f.vt_malicious === 'number' && (f.vt_total || f.vt_status === 'clean' || f.vt_malicious > 0)) {
+    parts.push(`VT ${f.vt_malicious}/${f.vt_total || 70}`);
+  }
+  if (f.misp_hit) parts.push(f.misp_info ? `MISP: ${f.misp_info}` : 'MISP Hit');
+  if (f.mb_hit) parts.push(f.mb_signature ? `MB: ${f.mb_signature}` : 'MB Hit');
+  if (parts.length > 0) return parts.join(' | ');
+  if (f.vt_status === 'unknown') return 'VT belum dikenal';
+  return '-';
+}
+
+/** Kartu scan on-demand: antre scan folder, enrichment Threat Intel, AI triage, dan tabel hasil paginasi. */
+function ScanPanel({
+  agentId,
+  canScan,
+  canAnalyze,
+  watchPaths,
+}: {
+  agentId: string;
+  canScan: boolean;
+  canAnalyze: boolean;
+  watchPaths?: string[];
+}) {
   const [scan, setScan] = useState<FleetScanResult | null>(null);
   const [state, setState] = useState('');
   const [pick, setPick] = useState('');
+  const [analyzing, setAnalyzing] = useState(false);
+  const [pollingScan, setPollingScan] = useState(false);
+
+  // Filter & pagination state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'risky' | 'new' | 'known'>('all');
+  const [pageSize, setPageSize] = useState<number>(20);
+  const [page, setPage] = useState<number>(1);
+  const [rowCmdState, setRowCmdState] = useState<Record<string, string>>({});
 
   const load = useCallback(() => {
-    fetch(`/api/scan-results?agent_id=${encodeURIComponent(agentId)}`)
+    fetch(`/api/scan-results?agent_id=${encodeURIComponent(agentId)}`, { cache: 'no-store' })
       .then((r) => r.json())
       .then((d) => setScan(d.scan || null))
       .catch(() => {});
   }, [agentId]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let cancelled = false;
+    fetch(`/api/scan-results?agent_id=${encodeURIComponent(agentId)}`, { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!cancelled) setScan(d.scan || null);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId]);
+
+  useEffect(() => {
+    const shouldPoll = pollingScan || scan?.analysis_status === 'running';
+    if (!shouldPoll) return;
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+      load();
+      if (ticks >= 25) {
+        setPollingScan(false);
+      }
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [pollingScan, scan?.analysis_status, load]);
 
   async function runScan() {
     if (!pick) {
@@ -291,17 +367,98 @@ function ScanPanel({ agentId, canScan, watchPaths }: { agentId: string; canScan:
     try {
       const r = await postCommand({ agent_id: agentId, action: 'scan', target: pick });
       const j = await r.json();
-      setState(
-        r.ok && j.status === 'queued'
-          ? 'diantrekan, menunggu agent poll (<=60 dtk)'
-          : `gagal: ${j.error || r.status}`
-      );
+      if (r.ok && j.status === 'queued') {
+        setState('diantrekan, menunggu hasil agent (auto-refresh aktif)');
+        setPollingScan(true);
+      } else {
+        setState(`gagal: ${j.error || r.status}`);
+      }
     } catch {
       setState('gagal: jaringan');
     }
   }
 
+  async function runAnalyzeNow() {
+    setAnalyzing(true);
+    setState('menjalankan Threat Intel & AI Reasoning...');
+    try {
+      const res = await fetch('/api/scan-results', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agent_id: agentId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setState(`analisis gagal: ${data.error || res.status}`);
+        return;
+      }
+      if (data.scan) setScan(data.scan);
+      setState('analisis AI & Threat Intel selesai');
+    } catch {
+      setState('gagal menghubungi server analisis');
+    } finally {
+      setAnalyzing(false);
+    }
+  }
+
+  async function quarantineFile(filePath: string) {
+    setRowCmdState((prev) => ({ ...prev, [filePath]: 'mengirim...' }));
+    try {
+      const r = await postCommand({ agent_id: agentId, action: 'quarantine', target: filePath });
+      const j = await r.json().catch(() => ({}));
+      setRowCmdState((prev) => ({
+        ...prev,
+        [filePath]: r.ok && j.status === 'queued' ? 'diantrekan' : `gagal (${j.error || r.status})`,
+      }));
+    } catch {
+      setRowCmdState((prev) => ({ ...prev, [filePath]: 'gagal' }));
+    }
+  }
+
+  const filteredFiles = useMemo(() => {
+    const raw = scan?.files || [];
+    const q = searchQuery.trim().toLowerCase();
+    return raw.filter((f) => {
+      if (statusFilter === 'risky') {
+        const isRisky =
+          f.malicious ||
+          f.threat_level === 'malicious' ||
+          f.threat_level === 'suspicious' ||
+          f.risky_ext ||
+          f.double_ext;
+        if (!isRisky) return false;
+      } else if (statusFilter === 'new' && !f.new) {
+        return false;
+      } else if (statusFilter === 'known' && f.new) {
+        return false;
+      }
+      if (q) {
+        const hay = `${f.path} ${f.sha256}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [scan?.files, statusFilter, searchQuery]);
+
+  const totalFiltered = filteredFiles.length;
+  const effectiveSize = pageSize <= 0 ? Math.max(1, totalFiltered) : pageSize;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / effectiveSize));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * effectiveSize;
+  const visibleFiles =
+    pageSize <= 0 ? filteredFiles : filteredFiles.slice(startIdx, startIdx + effectiveSize);
+
   const gb = (n: number) => (n / 1_073_741_824).toFixed(2);
+  const ai = scan?.ai_triage;
+  const riskUpper = (ai?.risk_level || '').toUpperCase();
+  const riskHighlightClass =
+    riskUpper === 'CRITICAL' || riskUpper === 'HIGH'
+      ? 'text-[#BD271E]'
+      : riskUpper === 'MEDIUM'
+        ? 'text-[#D97706]'
+        : riskUpper === 'LOW' || riskUpper === 'NONE'
+          ? 'text-[#017D73]'
+          : 'text-[#006BB4]';
 
   return (
     <div className="space-y-3 text-[12px]">
@@ -328,7 +485,7 @@ function ScanPanel({ agentId, canScan, watchPaths }: { agentId: string; canScan:
               ? 'Antre scan folder on-demand ke agent ini'
               : 'Membutuhkan agent Rust (soar-agent) dan role Analyst/Admin'
           }
-          className={`px-3 py-1.5 rounded border text-[11px] font-medium transition-colors ${
+          className={`px-3 py-1.5 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
             canScan
               ? 'border-[#006BB4] text-[#006BB4] hover:bg-[#EBF5FB]'
               : 'border-[#D3DAE6] text-[#98A2B3] cursor-not-allowed'
@@ -336,9 +493,28 @@ function ScanPanel({ agentId, canScan, watchPaths }: { agentId: string; canScan:
         >
           Scan folder…
         </button>
+        {scan && canAnalyze && (
+          <button
+            type="button"
+            onClick={runAnalyzeNow}
+            disabled={analyzing || scan.analysis_status === 'running'}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#006BB4] text-[#006BB4] hover:bg-[#EBF5FB] text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            <WuiIcon
+              type="machineLearningApp"
+              size="s"
+              className={`ouiIcon--mono ${analyzing || scan.analysis_status === 'running' ? 'animate-pulse' : ''}`}
+            />
+            <span>
+              {analyzing || scan.analysis_status === 'running'
+                ? 'Menganalisis AI...'
+                : 'Analisis AI & Intel'}
+            </span>
+          </button>
+        )}
         <button
           onClick={load}
-          className="px-2 py-1.5 rounded border border-[#D3DAE6] text-[11px] text-[#5A626F] hover:bg-[#FAFBFD]"
+          className="px-2 py-1.5 rounded border border-[#D3DAE6] text-[11px] text-[#5A626F] hover:bg-[#FAFBFD] cursor-pointer"
         >
           Muat ulang
         </button>
@@ -348,7 +524,7 @@ function ScanPanel({ agentId, canScan, watchPaths }: { agentId: string; canScan:
         value={pick}
         onChange={(e) => setPick(e.target.value)}
         placeholder="/path/lengkap/folder atau C:\Users\...\Downloads"
-        className="w-full px-2 py-1.5 rounded border border-[#D3DAE6] text-[11px] bg-white font-mono"
+        className="w-full px-2.5 py-1.5 rounded border border-[#D3DAE6] text-[11px] bg-white font-mono"
       />
 
       {!scan ? (
@@ -358,59 +534,259 @@ function ScanPanel({ agentId, canScan, watchPaths }: { agentId: string; canScan:
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <ScanStat label="File dipindai" value={String(scan.scanned)} />
-            <ScanStat label="Hash baru" value={String(scan.new_hashes)} accent />
-            <ScanStat label="Sudah dikenal" value={String(scan.known_hashes)} />
-            <ScanStat label="Total" value={`${gb(scan.total_bytes)} GB`} />
+            <ScanStat
+              label="Terdeteksi Intel"
+              value={String(scan.malicious_hashes ?? 0)}
+              accent={(scan.malicious_hashes ?? 0) > 0}
+            />
+            <ScanStat label="Ekstensi Berisiko" value={String(scan.risky_files ?? 0)} />
+            <ScanStat label="Hash baru" value={String(scan.new_hashes)} />
+            <ScanStat label="Total ukuran" value={`${gb(scan.total_bytes)} GB`} />
           </div>
-          <div className="text-[11px] text-[#5A626F]">
-            <span className="font-mono">{scan.path}</span> ·{' '}
-            {formatWazuhTime(scan.finished)}
-            {scan.elapsed_ms ? ` · ${scan.elapsed_ms} ms` : ''}
-            {scan.truncated ? ' · dipotong di batas 2000 file' : ''}
+
+          <div className="text-[11px] text-[#5A626F] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-mono text-[#1A1C21]">{scan.path}</span> ·{' '}
+              {formatWazuhTime(scan.finished)}
+              {scan.elapsed_ms ? ` · ${scan.elapsed_ms} ms` : ''}
+              {scan.truncated ? ' · dipotong di batas 2000 file' : ''}
+            </div>
+            {(scan.misp_hits || scan.mb_hits) ? (
+              <div className="font-mono text-[11px] text-[#BD271E]">
+                MISP hit: {scan.misp_hits ?? 0} · MalwareBazaar hit: {scan.mb_hits ?? 0}
+              </div>
+            ) : null}
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-[11px]">
+
+          {scan.analysis_status === 'running' && (
+            <WuiCallOut tone="primary" title="Analisis Threat Intel & AI Sedang Berjalan">
+              Memeriksa hash ke MISP lokal, VirusTotal/MalwareBazaar untuk file berisiko, dan menyusun ringkasan triase menggunakan AI Reasoning Engine.
+            </WuiCallOut>
+          )}
+
+          {ai && scan.analysis_status !== 'running' && (
+            <div className="bg-white border border-[#D3DAE6] rounded-[4px] px-4 py-3 text-[12px]">
+              <div className="font-semibold text-[#1A1C21] mb-1">
+                Triase AI Reasoning Engine: {ai.verdict} (Risiko{' '}
+                <span className={`font-semibold ${riskHighlightClass}`}>
+                  {ai.risk_level}
+                </span>
+                )
+              </div>
+              <div className="space-y-2 text-[#343741] leading-relaxed">
+                <p className="text-[12px] text-[#1A1C21] leading-relaxed">{ai.summary}</p>
+                {ai.highlights && ai.highlights.length > 0 && (
+                  <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[#343741]">
+                    {ai.highlights.map((h, idx) => (
+                      <li key={idx}>{h}</li>
+                    ))}
+                  </ul>
+                )}
+                {ai.recommendations && ai.recommendations.length > 0 && (
+                  <div className="pt-1.5 border-t border-[#E9EDF3]">
+                    <div className="text-[11px] font-semibold text-[#1A1C21] mb-0.5">
+                      Rekomendasi Mitigasi:
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[#343741]">
+                      {ai.recommendations.map((rec, idx) => (
+                        <li key={idx}>{rec}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {ai.provider && (
+                  <div className="text-[10px] font-mono text-[#535966]">
+                    Engine: {ai.provider} / {ai.model || '-'}
+                    {ai.latency_ms ? ` · ${ai.latency_ms} ms` : ''}
+                    {ai.used_fallback ? ' (fallback)' : ''}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Filter, Pencarian & Page Size */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-56">
+                <WuiIcon
+                  type="search"
+                  size="s"
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#69707D]"
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="Cari nama file atau SHA256..."
+                  className="w-full h-7 pl-7 pr-2.5 text-[11px] bg-white border border-[#D3DAE6] rounded-[4px] focus:outline-none focus:border-[#006BB4]"
+                />
+              </div>
+              <div className="inline-flex rounded-[4px] border border-[#D3DAE6] bg-[#F5F7FA] p-0.5 text-[11px]">
+                {(
+                  [
+                    { id: 'all', label: 'Semua' },
+                    { id: 'risky', label: 'Berisiko / Hit' },
+                    { id: 'new', label: 'Baru' },
+                    { id: 'known', label: 'Dikenal' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter(f.id);
+                      setPage(1);
+                    }}
+                    className={`px-2 py-0.5 rounded-[2px] font-medium cursor-pointer transition-colors ${
+                      statusFilter === f.id
+                        ? 'bg-white text-[#006BB4] font-semibold border border-[#D3DAE6]'
+                        : 'text-[#535966] hover:text-[#1A1C21]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 text-[11px] text-[#535966]">
+              <span>Tampilkan:</span>
+              <select
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+                aria-label="Jumlah file per halaman"
+                className="h-7 px-2 rounded-[4px] border border-[#D3DAE6] bg-white text-[11px] text-[#1A1C21] cursor-pointer focus:outline-none focus:border-[#006BB4]"
+              >
+                <option value={20}>20</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+                <option value={0}>All ({totalFiltered})</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-[#E9EDF3] rounded-[4px]">
+            <table className="w-full text-left text-[11px] border-collapse">
               <thead>
-                <tr className="border-b border-[#D3DAE6] text-[#8A94A6]">
-                  <th className="pb-1">Path</th>
-                  <th className="pb-1 text-right">Size</th>
-                  <th className="pb-1">Status</th>
-                  <th className="pb-1">SHA256 (VT)</th>
+                <tr className="border-b border-[#D3DAE6] bg-[#FAFBFD] text-[#535966] font-semibold">
+                  <th className="py-2 px-3">Path</th>
+                  <th className="py-2 px-3 text-right whitespace-nowrap">Size</th>
+                  <th className="py-2 px-3 whitespace-nowrap">Status</th>
+                  <th className="py-2 px-3 whitespace-nowrap">Threat Intel</th>
+                  <th className="py-2 px-3 whitespace-nowrap">SHA256 (VT)</th>
+                  {canScan && <th className="py-2 px-3 text-right whitespace-nowrap">Aksi</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EBEFF5]">
-                {(scan.files || []).slice(0, 20).map((f, i) => (
-                  <tr key={`${f.sha256}-${i}`}>
-                    <td
-                      className="py-1 font-mono text-[#1A1C21] truncate max-w-[220px]"
-                      title={f.path}
-                    >
-                      {f.path.split(/[/\\]/).pop() || f.path}
-                    </td>
-                    <td className="py-1 text-right text-[#5A626F]">{f.size}</td>
-                    <td className="py-1">
-                      {f.new ? (
-                        <span className="text-[#BD271E] font-medium">baru</span>
-                      ) : (
-                        <span className="text-[#8A94A6]">dikenal</span>
-                      )}
-                    </td>
-                    <td className="py-1">
-                      <a
-                        className="text-[#006BB4] font-mono"
-                        href={`https://www.virustotal.com/gui/file/${f.sha256}`}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {f.sha256.slice(0, 12)}…
-                      </a>
+                {visibleFiles.length === 0 ? (
+                  <tr>
+                    <td colSpan={canScan ? 6 : 5} className="py-6 text-center text-[#69707D]">
+                      Tidak ada file yang cocok dengan filter saat ini.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  visibleFiles.map((f, i) => {
+                    const st = scanStatusMeta(f);
+                    const intelTxt = scanIntelLabel(f);
+                    const cmdFeedback = rowCmdState[f.path];
+                    return (
+                      <tr key={`${f.sha256}-${i}`} className="hover:bg-[#FAFBFD] transition-colors">
+                        <td
+                          className="py-1.5 px-3 font-mono text-[#1A1C21] truncate max-w-[260px]"
+                          title={f.path}
+                        >
+                          {f.path.split(/[/\\]/).pop() || f.path}
+                        </td>
+                        <td className="py-1.5 px-3 text-right text-[#5A626F] font-mono tabular-nums whitespace-nowrap">
+                          {formatFileSize(f.size)}
+                        </td>
+                        <td className="py-1.5 px-3 whitespace-nowrap">
+                          <span className={st.cls}>{st.label}</span>
+                        </td>
+                        <td
+                          className={`py-1.5 px-3 whitespace-nowrap ${
+                            f.malicious ? 'text-[#BD271E] font-medium' : 'text-[#5A626F]'
+                          }`}
+                        >
+                          {intelTxt}
+                        </td>
+                        <td className="py-1.5 px-3 whitespace-nowrap">
+                          <a
+                            className="text-[#006BB4] hover:underline font-mono"
+                            href={`https://www.virustotal.com/gui/file/${f.sha256}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {f.sha256.slice(0, 12)}…
+                          </a>
+                        </td>
+                        {canScan && (
+                          <td className="py-1.5 px-3 text-right whitespace-nowrap">
+                            {f.quarantined ? (
+                              <WuiBadge tone="default">Terkarantina</WuiBadge>
+                            ) : cmdFeedback ? (
+                              <span className="text-[10px] text-[#535966]">{cmdFeedback}</span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => quarantineFile(f.path)}
+                                className="px-2 py-0.5 rounded border border-[#F3C5C3] text-[#BD271E] hover:bg-[#FDF3F2] text-[10px] font-medium transition-colors cursor-pointer"
+                              >
+                                Karantina
+                              </button>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
+          </div>
+
+          {/* Pagination Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#535966]">
+            <span className="tabular-nums">
+              {totalFiltered === 0
+                ? '0 file'
+                : `Menampilkan ${startIdx + 1}-${Math.min(startIdx + visibleFiles.length, totalFiltered)} dari ${totalFiltered} file`}
+              {scan.files && totalFiltered !== scan.files.length
+                ? ` (total scan: ${scan.files.length})`
+                : ''}
+            </span>
+            {pageSize > 0 && totalPages > 1 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded border border-[#D3DAE6] bg-white hover:bg-[#FAFBFD] disabled:opacity-40 cursor-pointer"
+                >
+                  Sebelumnya
+                </button>
+                <span className="px-2 font-mono tabular-nums text-[#1A1C21]">
+                  {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-2.5 py-1 rounded border border-[#D3DAE6] bg-white hover:bg-[#FAFBFD] disabled:opacity-40 cursor-pointer"
+                >
+                  Berikutnya
+                </button>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -729,7 +1105,13 @@ export function AgentDetailView({
       {/* On-demand scan: tutup blind spot file yang sudah ada di disk
           sebelum agent dipasang (agent reaktif hanya lihat create/modify). */}
       <ExpandableCard title="On-demand scan">
-        <ScanPanel agentId={agentId} canScan={canWrite && agent?.type === 'rust'} watchPaths={agent?.watch_paths} />
+        <ScanPanel
+          key={agentId}
+          agentId={agentId}
+          canScan={canWrite && agent?.type === 'rust'}
+          canAnalyze={canWrite}
+          watchPaths={agent?.watch_paths}
+        />
       </ExpandableCard>
 
       {/* Karantina manual: pindahkan file mencurigakan ke folder karantina. */}

@@ -7,6 +7,7 @@ import {
   SlidingWindowLimiter,
 } from "../../../../lib/requestGuard.ts";
 import {
+  createMfaChallengeToken,
   createSessionToken,
   sessionCookie,
   validLoginToken,
@@ -60,6 +61,11 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
+  const commandToken = process.env.FLEET_COMMAND_TOKEN ?? "";
+  if (!commandToken) {
+    return errorResponse("FLEET_COMMAND_TOKEN belum dikonfigurasi", 503);
+  }
+
   const upstreamUrl = `${fleetBaseUrl()}/api/auth/login`;
   try {
     const upstream = await fetch(upstreamUrl, {
@@ -67,6 +73,7 @@ export async function POST(request: Request): Promise<Response> {
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
+        Authorization: `Bearer ${commandToken}`,
       },
       body: JSON.stringify({ username, password }),
       cache: "no-store",
@@ -85,13 +92,32 @@ export async function POST(request: Request): Promise<Response> {
       role: resData.user.role,
       email: resData.user.email || "",
       name: resData.user.name || resData.user.username,
+      totpEnabled: Boolean(resData.user.totp_enabled),
     };
+
+    if (resData.mfa_required || resData.user.totp_enabled) {
+      const mfaToken = createMfaChallengeToken(expectedSecret, {
+        username: sessionUser.username,
+        role: sessionUser.role,
+        email: sessionUser.email,
+        name: sessionUser.name,
+      });
+      return Response.json(
+        {
+          success: true,
+          mfa_required: true,
+          mfa_token: mfaToken,
+          user: sessionUser,
+        },
+        { status: 200 },
+      );
+    }
 
     const token = createSessionToken(expectedSecret, sessionUser);
     const secure = isHttpsRequest(request);
 
     return Response.json(
-      { success: true, user: sessionUser },
+      { success: true, mfa_required: false, user: sessionUser },
       {
         status: 200,
         headers: { "Set-Cookie": sessionCookie(token, secure) },

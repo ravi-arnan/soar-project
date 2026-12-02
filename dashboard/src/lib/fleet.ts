@@ -92,6 +92,33 @@ export interface FleetScanFile {
   sha256: string;
   /** true = hash belum pernah terlihat (cache-first), false = sudah dikenal. */
   new?: boolean;
+  ext?: string;
+  risky_ext?: boolean;
+  double_ext?: boolean;
+  quarantined?: boolean;
+  malicious?: boolean;
+  vt_malicious?: number;
+  vt_total?: number;
+  vt_status?: 'malicious' | 'clean' | 'unknown' | string;
+  misp_hit?: boolean;
+  misp_info?: string;
+  mb_hit?: boolean;
+  mb_signature?: string;
+  threat_level?: 'malicious' | 'suspicious' | 'clean' | 'quarantined' | 'normal' | string;
+}
+
+export interface FleetScanAiTriage {
+  verdict: 'CLEAN' | 'REVIEW' | 'THREAT' | 'SKIPPED' | string;
+  risk_level: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | string;
+  summary: string;
+  highlights?: string[];
+  recommendations?: string[];
+  provider?: string;
+  model?: string;
+  latency_ms?: number;
+  used_fallback?: boolean;
+  generated_at?: string;
+  error?: string;
 }
 
 /** Ringkasan scan on-demand 1 agent (bukan alert per-file). */
@@ -105,8 +132,14 @@ export interface FleetScanResult {
   scanned: number;
   new_hashes: number;
   known_hashes: number;
+  malicious_hashes?: number;
+  risky_files?: number;
+  misp_hits?: number;
+  mb_hits?: number;
   total_bytes: number;
   truncated: boolean;
+  analysis_status?: 'idle' | 'running' | 'done' | 'skipped' | 'error' | string;
+  ai_triage?: FleetScanAiTriage | null;
   files?: FleetScanFile[];
 }
 
@@ -122,6 +155,18 @@ export interface ContainerStatsSnapshot {
   containers: Record<string, ContainerMemStat>;
 }
 
+export interface FleetBackgroundTask {
+  id: string;
+  kind: string;
+  agent_id: string;
+  agent_name: string;
+  target: string;
+  status: 'queued' | 'delivered' | 'running' | 'succeeded' | 'failed' | 'done' | 'skipped' | 'error' | string;
+  detail: string;
+  ts: string;
+  active: boolean;
+}
+
 export interface FleetHealth {
   n8n: boolean;
   gemini: boolean;
@@ -129,6 +174,10 @@ export interface FleetHealth {
   misp?: boolean;
   alert_log?: boolean;
   container_stats?: ContainerStatsSnapshot | null;
+  tasks?: {
+    running_count: number;
+    items: FleetBackgroundTask[];
+  };
 }
 
 export interface FleetSeverityCounts {

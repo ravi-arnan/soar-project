@@ -1,5 +1,5 @@
 import { fleetBaseUrl, originAllowed, readBoundedJson } from "../../../lib/requestGuard.ts";
-import { resolveAuthorizedSession } from "../../../lib/session.ts";
+import { clearAllCachedEmailSessions, clearCachedEmailSession, resolveAuthorizedSession } from "../../../lib/session.ts";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 16 * 1024;
@@ -58,7 +58,22 @@ export async function POST(request: Request): Promise<Response> {
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),
     });
-    return Response.json(await upstream.json(), { status: upstream.status });
+    const resData = await upstream.json();
+    if (upstream.ok) {
+      const payloadObj = parsed.data as Record<string, unknown>;
+      const action = typeof payloadObj.action === "string" ? payloadObj.action : "";
+      if (action === "update" || action === "delete" || action === "reset_mfa") {
+        const targetEmail =
+          typeof (resData as { user?: { email?: unknown } })?.user?.email === "string"
+            ? (resData as { user?: { email?: string } }).user?.email
+            : typeof payloadObj.email === "string"
+              ? payloadObj.email
+              : "";
+        if (targetEmail) clearCachedEmailSession(targetEmail);
+        else clearAllCachedEmailSessions();
+      }
+    }
+    return Response.json(resData, { status: upstream.status });
   } catch (err) {
     return errorResponse(`Gagal menghubungi backend fleet: ${err instanceof Error ? err.message : String(err)}`, 502);
   }

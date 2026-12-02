@@ -29,6 +29,7 @@ docs/
 | Dokumen | Isi |
 |---|---|
 | `EVALUASI-METRIK.md` / `.pdf` | Metrik kuantitatif (MTTR, FP/FN, throughput, HITL, VT cache, konsistensi & ketahanan prompt injection LLM 7 skenario N=35) |
+| `SECURITY-AUDIT-2026-12-02.md` | Hasil security audit, temuan perbaikan (Cloudflare Access, MFA, TLS, installer, dependensi), dan penilaian project |
 | `bench-*.json` | Data mentah hasil benchmark |
 
 ## ilmiah/

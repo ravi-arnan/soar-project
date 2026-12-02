@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import dynamic from 'next/dynamic';
-import { AuthProvider, LoginGate, useAuth } from '@/components/AuthContext';
+import { AuthProvider, LoginGate, MfaChallengeGate, useAuth } from '@/components/AuthContext';
 import { WazuhHeader } from '@/components/wazuh/WazuhHeader';
 import { WazuhSidebar } from '@/components/wazuh/WazuhSidebar';
 import { ModulesHub } from '@/components/wazuh/ModulesHub';
@@ -107,13 +107,16 @@ export default function Home() {
 }
 
 function DashboardShell() {
-  const { authenticated, loading: authLoading, role } = useAuth();
+  const { authenticated, mfaRequired, loading: authLoading, role } = useAuth();
   if (authLoading) {
     return (
       <div className="min-h-screen bg-[#FAFBFD] flex items-center justify-center text-[13px] text-[#535966]">
         Memeriksa sesi autentikasi...
       </div>
     );
+  }
+  if (mfaRequired) {
+    return <MfaChallengeGate />;
   }
   if (!authenticated || !role) {
     return <LoginGate />;
@@ -364,6 +367,14 @@ function AuthenticatedDashboard({ userRole }: { userRole: 'admin' | 'analyst' | 
       setEventsPeriod(options?.period);
       setEventsSource(options?.source);
     }
+    if (viewId === 'agent-detail' && options?.agentId) {
+      setSelectedAgentId(options.agentId);
+    }
+    if (viewId === 'account-security') {
+      setSettingsInitialTab('security');
+      setCurrentView('settings');
+      return;
+    }
     if (viewId === 'settings') {
       setSettingsInitialTab('general');
     }
@@ -464,6 +475,7 @@ function AuthenticatedDashboard({ userRole }: { userRole: 'admin' | 'analyst' | 
 
         {currentView === 'agent-detail' && (
           <AgentDetailView
+            key={effectiveAgentId}
             agentId={effectiveAgentId}
             agent={selectedAgent}
             onAgentRevoked={() => {

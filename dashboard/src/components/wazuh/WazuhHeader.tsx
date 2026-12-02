@@ -4,11 +4,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import { WuiIcon } from '../wui/WuiIcon';
 import { WazuhLogo } from './WazuhLogo';
 import { useAuth } from '../AuthContext';
-import type {
-  FleetHealth,
-  FleetStats,
-  HistorySource,
-  PeriodPreset,
+import {
+  formatClock,
+  type FleetHealth,
+  type FleetStats,
+  type HistorySource,
+  type PeriodPreset,
 } from '@/lib/fleet';
 
 interface WazuhHeaderProps {
@@ -67,6 +68,17 @@ export const WazuhHeader = React.memo(function WazuhHeader({
 
   const totalThreats =
     (stats?.severity?.CRITICAL || 0) + (stats?.severity?.HIGH || 0);
+  const taskItems = health?.tasks?.items ?? [];
+  const runningTasksCount = health?.tasks?.running_count ?? 0;
+
+  const taskKindLabel = (kind: string) => {
+    if (kind === 'scan') return 'On-demand scan';
+    if (kind === 'scan_analysis') return 'Analisis AI & Threat Intel';
+    if (kind === 'quarantine') return 'Karantina file';
+    if (kind === 'kill_process') return 'Hentikan proses';
+    if (kind === 'block_ip') return 'Blokir IP';
+    return kind;
+  };
 
   // Tutup dropdown saat klik di luar atau saat menekan Escape
   useEffect(() => {
@@ -278,6 +290,18 @@ export const WazuhHeader = React.memo(function WazuhHeader({
                 </div>
 
                 <div className="py-1 text-[12px]">
+                  {onNavigate && (
+                    <button
+                      onClick={() => {
+                        onNavigate('account-security');
+                        setActiveMenu(null);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-[#1A1C21] hover:bg-[#F5F7FA] transition-colors cursor-pointer"
+                    >
+                      <WuiIcon type="securityApp" size="s" className="ouiIcon--mono text-[#535966]" />
+                      <span>Keamanan Akun &amp; MFA</span>
+                    </button>
+                  )}
                   {onNavigate && isAdmin && (
                     <button
                       onClick={() => {
@@ -400,18 +424,28 @@ export const WazuhHeader = React.memo(function WazuhHeader({
             <div className="relative">
               <button
                 onClick={() => toggleMenu('notifications')}
-                className={`p-1.5 rounded inline-flex items-center relative transition-colors ${
+                className={`p-1.5 rounded inline-flex items-center gap-1 relative transition-colors ${
                   activeMenu === 'notifications'
                     ? 'bg-[#E1E6EB] text-[#1A1C21]'
                     : 'hover:bg-[#F5F7FA] text-[#5A626F]'
                 }`}
-                title="Notifikasi & Alert"
+                title={
+                  runningTasksCount > 0
+                    ? `Notifikasi & Alert (${runningTasksCount} proses berjalan)`
+                    : 'Notifikasi & Alert'
+                }
                 aria-label="Notifikasi & Alert"
                 aria-expanded={activeMenu === 'notifications'}
               >
                 <WuiIcon type="bell" size="m" />
+                {runningTasksCount > 0 && (
+                  <span className="px-1.5 py-0 bg-[#006BB4] text-white text-[11px] font-semibold leading-4 rounded-[3px] inline-flex items-center gap-1 tabular-nums">
+                    <WuiIcon type="refresh" size={10} className="animate-spin" />
+                    {runningTasksCount}
+                  </span>
+                )}
                 {totalThreats > 0 && (
-                  <span className="ml-0.5 px-1 py-0 bg-[#BD271E] text-white text-[11px] font-semibold leading-4 rounded-[3px] tabular-nums">
+                  <span className="px-1 py-0 bg-[#BD271E] text-white text-[11px] font-semibold leading-4 rounded-[3px] tabular-nums">
                     {totalThreats > 99 ? '99+' : totalThreats}
                   </span>
                 )}
@@ -419,31 +453,143 @@ export const WazuhHeader = React.memo(function WazuhHeader({
 
               {/* Notifications Popover */}
               {activeMenu === 'notifications' && (
-                <div className="absolute right-0 top-full mt-2 w-80 bg-white border border-[#D3DAE6] rounded shadow-lg z-50 py-1">
-                  <div className="px-3 py-2 border-b border-[#E1E6EB] flex items-center justify-between bg-[#FAFBFD]">
+                <div className="absolute right-0 top-full mt-2 w-96 bg-white border border-[#D3DAE6] rounded shadow-lg z-50 py-1">
+                  <div className="px-3 py-2 border-b border-[#E1E6EB] flex items-center justify-between gap-2 bg-[#FAFBFD]">
                     <div className="text-[12px] font-semibold text-[#1A1C21]">
                       Notifikasi Sistem
                     </div>
-                    {totalThreats > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onNavigate?.('security-events', {
-                            severity: ['CRITICAL', 'HIGH'],
-                            tab: 'events',
-                            period: 'all',
-                            source: 'soar',
-                          });
-                          setActiveMenu(null);
-                        }}
-                        className="text-[11px] font-semibold text-[#BD271E] hover:underline transition-colors cursor-pointer"
-                        title="Total Critical + High di database SOAR (semua waktu)"
-                      >
-                        {totalThreats} Kritis/High
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {runningTasksCount > 0 && (
+                        <span className="px-1.5 py-0.5 bg-[#E6F1FA] text-[#006BB4] text-[10px] font-semibold rounded-[3px] inline-flex items-center gap-1 tabular-nums">
+                          <WuiIcon type="refresh" size={10} className="animate-spin" />
+                          {runningTasksCount} berjalan
+                        </span>
+                      )}
+                      {totalThreats > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onNavigate?.('security-events', {
+                              severity: ['CRITICAL', 'HIGH'],
+                              tab: 'events',
+                              period: 'all',
+                              source: 'soar',
+                            });
+                            setActiveMenu(null);
+                          }}
+                          className="text-[11px] font-semibold text-[#BD271E] hover:underline transition-colors cursor-pointer"
+                          title="Total Critical + High di database SOAR (semua waktu)"
+                        >
+                          {totalThreats} Kritis/High
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-[#E1E6EB] text-[12px]">
+                  <div className="max-h-96 overflow-y-auto divide-y divide-[#E1E6EB] text-[12px]">
+                    {/* Background tasks (scan, AI triage, agent commands) */}
+                    {taskItems.length > 0 && (
+                      <div>
+                        <div className="px-3 py-1.5 bg-[#FAFBFD] border-b border-[#E1E6EB] flex items-center justify-between text-[11px] font-semibold text-[#5A626F]">
+                          <span>Proses & Tugas Latar Belakang</span>
+                          <span className="tabular-nums font-normal text-[#69707D]">
+                            {runningTasksCount > 0
+                              ? `${runningTasksCount} aktif`
+                              : `${taskItems.length} terbaru`}
+                          </span>
+                        </div>
+                        <div className="divide-y divide-[#E1E6EB]">
+                          {taskItems.map((t) => {
+                            const isError =
+                              t.status === 'failed' || t.status === 'error';
+                            const isDone =
+                              t.status === 'succeeded' || t.status === 'done';
+                            const badgeText = t.active
+                              ? t.status === 'queued'
+                                ? 'Antre'
+                                : 'Berjalan'
+                              : isDone
+                                ? 'Selesai'
+                                : isError
+                                  ? 'Gagal'
+                                  : t.status;
+                            const badgeClass = t.active
+                              ? 'bg-[#E6F1FA] text-[#006BB4]'
+                              : isDone
+                                ? 'bg-[#E6F4EA] text-[#017D73]'
+                                : isError
+                                  ? 'bg-[#FCEAEA] text-[#BD271E]'
+                                  : 'bg-[#FFF5E6] text-[#935E00]';
+                            return (
+                              <div
+                                key={t.id}
+                                className="p-2.5 hover:bg-[#FAFBFD] cursor-pointer transition-colors"
+                                onClick={() => {
+                                  if (t.agent_id) {
+                                    onNavigate?.('agent-detail', {
+                                      agentId: t.agent_id,
+                                    });
+                                    setActiveMenu(null);
+                                  }
+                                }}
+                              >
+                                <div className="flex items-start gap-2">
+                                  {t.active ? (
+                                    <WuiIcon
+                                      type="refresh"
+                                      size="s"
+                                      className="text-[#006BB4] animate-spin mt-0.5 shrink-0"
+                                    />
+                                  ) : isDone ? (
+                                    <WuiIcon
+                                      type="checkInCircleFilled"
+                                      size="s"
+                                      className="text-[#017D73] mt-0.5 shrink-0"
+                                    />
+                                  ) : isError ? (
+                                    <WuiIcon
+                                      type="crossInCircleFilled"
+                                      size="s"
+                                      className="text-[#BD271E] mt-0.5 shrink-0"
+                                    />
+                                  ) : (
+                                    <WuiIcon
+                                      type="alert"
+                                      size="s"
+                                      className="text-[#935E00] mt-0.5 shrink-0"
+                                    />
+                                  )}
+                                  <div className="flex-1 min-w-0">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-semibold text-[#1A1C21] truncate">
+                                        {taskKindLabel(t.kind)} · {t.agent_name}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0 rounded-[3px] text-[10px] font-semibold shrink-0 ${badgeClass}`}
+                                      >
+                                        {badgeText}
+                                      </span>
+                                    </div>
+                                    {t.target && (
+                                      <div className="font-mono text-[11px] text-[#343741] truncate mt-0.5">
+                                        {t.target}
+                                      </div>
+                                    )}
+                                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#69707D] mt-0.5">
+                                      <span className="truncate">{t.detail}</span>
+                                      {t.ts && (
+                                        <span className="tabular-nums shrink-0 text-[10px]">
+                                          {formatClock(t.ts)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     {/* Item 1: Threats */}
                     <div
                       className="p-3 hover:bg-[#FAFBFD] cursor-pointer transition-colors group"
