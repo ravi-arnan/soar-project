@@ -202,7 +202,7 @@ export function WuiCallOut({
   className = '',
 }: {
   tone?: Exclude<WuiTone, 'default'>;
-  title?: string;
+  title?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
 }) {

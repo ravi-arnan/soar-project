@@ -5,6 +5,7 @@ import { POST } from "./route.ts";
 
 const originalToken = process.env.DASHBOARD_LOGIN_TOKEN;
 const originalOrigins = process.env.DASHBOARD_ALLOWED_ORIGINS;
+const originalLegacy = process.env.ALLOW_LEGACY_TOKEN_LOGIN;
 const validToken = "server-login-" + "a".repeat(32);
 
 test.after(() => {
@@ -12,11 +13,25 @@ test.after(() => {
   else process.env.DASHBOARD_LOGIN_TOKEN = originalToken;
   if (originalOrigins === undefined) delete process.env.DASHBOARD_ALLOWED_ORIGINS;
   else process.env.DASHBOARD_ALLOWED_ORIGINS = originalOrigins;
+  if (originalLegacy === undefined) delete process.env.ALLOW_LEGACY_TOKEN_LOGIN;
+  else process.env.ALLOW_LEGACY_TOKEN_LOGIN = originalLegacy;
 });
 
 test("session login boundary", async () => {
   process.env.DASHBOARD_ALLOWED_ORIGINS = "http://dashboard.test,https://dashboard.test";
   process.env.DASHBOARD_LOGIN_TOKEN = validToken;
+  delete process.env.ALLOW_LEGACY_TOKEN_LOGIN;
+
+  const disabledResponse = await POST(
+    new Request("http://dashboard.test/api/session", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://dashboard.test" },
+      body: JSON.stringify({ token: validToken }),
+    }),
+  );
+  assert.equal(disabledResponse.status, 403);
+
+  process.env.ALLOW_LEGACY_TOKEN_LOGIN = "true";
   assert.equal(process.env.DASHBOARD_LOGIN_TOKEN, validToken);
   assert.equal(validLoginToken(validToken), true);
   const validRequest = new Request("http://dashboard.test/api/session", {

@@ -80,10 +80,12 @@ echo "[3/5] Mengunduh & memverifikasi binary soar-agent..."
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 curl -fsSL -o "${{TMP_DIR}}/soar-agent" "${{SERVER_URL}}/api/installer/download/soar-agent"
-EXPECTED_SHA="$(curl -fsSL "${{SERVER_URL}}/api/installer/checksum/soar-agent" 2>/dev/null | tr -d '[:space:]' || true)"
-if [ -n "$EXPECTED_SHA" ] && [ "${{#EXPECTED_SHA}}" -eq 64 ]; then
-  echo "${{EXPECTED_SHA}}  ${{TMP_DIR}}/soar-agent" | sha256sum -c -
+EXPECTED_SHA="$(curl -fsSL "${{SERVER_URL}}/api/installer/checksum/soar-agent" | tr -d '[:space:]')"
+if ! printf '%s' "$EXPECTED_SHA" | grep -qE '^[0-9a-fA-F]{{64}}$'; then
+  echo "[x] Gagal mengambil checksum SHA-256 yang valid dari server."
+  exit 1
 fi
+echo "${{EXPECTED_SHA}}  ${{TMP_DIR}}/soar-agent" | sha256sum -c -
 install -m 0755 "${{TMP_DIR}}/soar-agent" "$BINARY_PATH"
 
 echo "[4/5] Menulis konfigurasi & service systemd..."
@@ -188,10 +190,12 @@ echo "[3/5] Mengunduh & memverifikasi binary ${{BIN_ASSET}}..."
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 curl -fsSL -o "${{TMP_DIR}}/soar-agent" "${{SERVER_URL}}/api/installer/download/${{BIN_ASSET}}"
-EXPECTED_SHA="$(curl -fsSL "${{SERVER_URL}}/api/installer/checksum/${{BIN_ASSET}}" 2>/dev/null | tr -d '[:space:]' || true)"
-if [ -n "$EXPECTED_SHA" ] && [ "${{#EXPECTED_SHA}}" -eq 64 ]; then
-  echo "${{EXPECTED_SHA}}  ${{TMP_DIR}}/soar-agent" | shasum -a 256 -c -
+EXPECTED_SHA="$(curl -fsSL "${{SERVER_URL}}/api/installer/checksum/${{BIN_ASSET}}" | tr -d '[:space:]')"
+if ! printf '%s' "$EXPECTED_SHA" | grep -qE '^[0-9a-fA-F]{{64}}$'; then
+  echo "[x] Gagal mengambil checksum SHA-256 yang valid dari server."
+  exit 1
 fi
+echo "${{EXPECTED_SHA}}  ${{TMP_DIR}}/soar-agent" | shasum -a 256 -c -
 install -d -m 0755 /usr/local/bin
 install -m 0755 "${{TMP_DIR}}/soar-agent" "$BINARY_PATH"
 
@@ -283,17 +287,15 @@ Write-Host "[3/5] Mengunduh & memverifikasi soar-agent.exe ..."
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path $TokenDir | Out-Null
 Invoke-WebRequest -Uri "$ServerUrl/api/installer/download/soar-agent.exe" -OutFile $BinPath -UseBasicParsing
-try {{
-    $ExpectedSha = (Invoke-WebRequest -Uri "$ServerUrl/api/installer/checksum/soar-agent.exe" -UseBasicParsing).Content.Trim().ToLower()
-    if ($ExpectedSha.Length -eq 64) {{
-        $ActualSha = (Get-FileHash -Path $BinPath -Algorithm SHA256).Hash.ToLower()
-        if ($ActualSha -ne $ExpectedSha) {{
-            Remove-Item $BinPath -Force -ErrorAction SilentlyContinue
-            throw "Verifikasi SHA-256 binary gagal!"
-        }}
-    }}
-}} catch {{
-    if ($_.Exception.Message -like "*SHA-256*") {{ throw }}
+$ExpectedSha = (Invoke-WebRequest -Uri "$ServerUrl/api/installer/checksum/soar-agent.exe" -UseBasicParsing).Content.Trim().ToLower()
+if ($ExpectedSha -notmatch '^[0-9a-f]{{64}}$') {{
+    Remove-Item $BinPath -Force -ErrorAction SilentlyContinue
+    throw "Verifikasi SHA-256 binary gagal: checksum server tidak valid."
+}}
+$ActualSha = (Get-FileHash -Path $BinPath -Algorithm SHA256).Hash.ToLower()
+if ($ActualSha -ne $ExpectedSha) {{
+    Remove-Item $BinPath -Force -ErrorAction SilentlyContinue
+    throw "Verifikasi SHA-256 binary gagal!"
 }}
 
 Write-Host "[4/5] Menyimpan token dengan NTFS ACL ketat..."
@@ -357,10 +359,12 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 curl -fsSL -o "${{TMP_DIR}}/soar-agent" "${{SERVER_URL}}/api/installer/download/soar-agent"
 
 echo "[3/4] Memverifikasi integritas checksum SHA-256..."
-EXPECTED_SHA="$(curl -fsSL "${{SERVER_URL}}/api/installer/checksum/soar-agent" 2>/dev/null | tr -d '[:space:]' || true)"
-if [ -n "$EXPECTED_SHA" ] && [ "${{#EXPECTED_SHA}}" -eq 64 ]; then
-  echo "${{EXPECTED_SHA}}  ${{TMP_DIR}}/soar-agent" | sha256sum -c -
+EXPECTED_SHA="$(curl -fsSL "${{SERVER_URL}}/api/installer/checksum/soar-agent" | tr -d '[:space:]')"
+if ! printf '%s' "$EXPECTED_SHA" | grep -qE '^[0-9a-fA-F]{{64}}$'; then
+  echo "[x] Gagal mengambil checksum SHA-256 yang valid dari server."
+  exit 1
 fi
+echo "${{EXPECTED_SHA}}  ${{TMP_DIR}}/soar-agent" | sha256sum -c -
 install -d -m 0755 /usr/local/bin
 install -m 0755 "${{TMP_DIR}}/soar-agent" "$BINARY_PATH"
 
@@ -416,17 +420,15 @@ $TempFile = [System.IO.Path]::GetTempFileName() + ".exe"
 Invoke-WebRequest -Uri "$ServerUrl/api/installer/download/soar-agent.exe" -OutFile $TempFile -UseBasicParsing
 
 Write-Host "[3/4] Memverifikasi integritas checksum SHA-256..."
-try {{
-    $ExpectedSha = (Invoke-WebRequest -Uri "$ServerUrl/api/installer/checksum/soar-agent.exe" -UseBasicParsing).Content.Trim().ToLower()
-    if ($ExpectedSha.Length -eq 64) {{
-        $ActualSha = (Get-FileHash -Path $TempFile -Algorithm SHA256).Hash.ToLower()
-        if ($ActualSha -ne $ExpectedSha) {{
-            Remove-Item $TempFile -Force -ErrorAction SilentlyContinue
-            throw "Verifikasi SHA-256 binary gagal! Binary tidak cocok dengan checksum server."
-        }}
-    }}
-}} catch {{
-    if ($_.Exception.Message -like "*SHA-256*") {{ throw }}
+$ExpectedSha = (Invoke-WebRequest -Uri "$ServerUrl/api/installer/checksum/soar-agent.exe" -UseBasicParsing).Content.Trim().ToLower()
+if ($ExpectedSha -notmatch '^[0-9a-f]{{64}}$') {{
+    Remove-Item $TempFile -Force -ErrorAction SilentlyContinue
+    throw "Verifikasi SHA-256 binary gagal: checksum server tidak valid."
+}}
+$ActualSha = (Get-FileHash -Path $TempFile -Algorithm SHA256).Hash.ToLower()
+if ($ActualSha -ne $ExpectedSha) {{
+    Remove-Item $TempFile -Force -ErrorAction SilentlyContinue
+    throw "Verifikasi SHA-256 binary gagal! Binary tidak cocok dengan checksum server."
 }}
 
 Write-Host "[4/4] Memasang binary baru & menjalankan kembali Scheduled Task..."
@@ -485,10 +487,12 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 curl -fsSL -o "${{TMP_DIR}}/soar-agent" "${{SERVER_URL}}/api/installer/download/${{BIN_ASSET}}"
 
 echo "[3/4] Memverifikasi integritas checksum SHA-256..."
-EXPECTED_SHA="$(curl -fsSL "${{SERVER_URL}}/api/installer/checksum/${{BIN_ASSET}}" 2>/dev/null | tr -d '[:space:]' || true)"
-if [ -n "$EXPECTED_SHA" ] && [ "${{#EXPECTED_SHA}}" -eq 64 ]; then
-  echo "${{EXPECTED_SHA}}  ${{TMP_DIR}}/soar-agent" | shasum -a 256 -c -
+EXPECTED_SHA="$(curl -fsSL "${{SERVER_URL}}/api/installer/checksum/${{BIN_ASSET}}" | tr -d '[:space:]')"
+if ! printf '%s' "$EXPECTED_SHA" | grep -qE '^[0-9a-fA-F]{{64}}$'; then
+  echo "[x] Gagal mengambil checksum SHA-256 yang valid dari server."
+  exit 1
 fi
+echo "${{EXPECTED_SHA}}  ${{TMP_DIR}}/soar-agent" | shasum -a 256 -c -
 install -d -m 0755 /usr/local/bin
 install -m 0755 "${{TMP_DIR}}/soar-agent" "$BINARY_PATH"
 

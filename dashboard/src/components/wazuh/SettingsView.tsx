@@ -7,9 +7,10 @@ import { formatWazuhTime } from '@/lib/fleet';
 import { DEFAULT_AI_CONFIG, getProviderMeta, type AiConfig } from '@/lib/aiConfig';
 import { ApiKeysView } from './ApiKeysView';
 import { DynamicSettingsView } from './DynamicSettingsView';
+import { MfaSettingsPanel } from './MfaSettingsPanel';
 import { WuiHealth, WuiPanel } from '../wui/WuiPrimitives';
 
-export type SettingsTabId = 'general' | 'keys' | 'dynamic-config';
+export type SettingsTabId = 'general' | 'security' | 'keys' | 'dynamic-config';
 
 interface SettingsViewProps {
   health?: FleetHealth;
@@ -200,6 +201,8 @@ export function SettingsView({
     { method: 'GET', path: '/api/settings/threat-intel', desc: 'Konfigurasi AI & Threat Intel (masked)' },
     { method: 'POST', path: '/api/auth/2fa/request', desc: 'Kirim kode OTP 2FA ke email & Telegram' },
     { method: 'POST', path: '/api/auth/2fa/verify', desc: 'Verifikasi kode OTP & pasang cookie sesi' },
+    { method: 'GET', path: '/api/auth/mfa/setup', desc: 'Status TOTP Authenticator & recovery code akun' },
+    { method: 'POST', path: '/api/auth/mfa/verify', desc: 'Verifikasi TOTP Authenticator / recovery code' },
     { method: 'POST', path: '/api/commands', desc: 'Karantina, scan, dan mitigasi aktif' },
     { method: 'POST', path: '/webhook-log', desc: 'Node n8n Log ke Fleet menulis alert' },
   ];
@@ -219,6 +222,18 @@ export function SettingsView({
         >
           <WuiIcon type="controlsHorizontal" size="s" />
           <span>General &amp; Diagnostics</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('security')}
+          className={`flex items-center gap-1.5 pb-2.5 -mb-px font-medium transition-colors cursor-pointer border-b-2 ${
+            activeTab === 'security'
+              ? 'border-[#006BB4] text-[#006BB4] font-semibold'
+              : 'border-transparent text-[#535966] hover:text-[#1A1C21]'
+          }`}
+        >
+          <WuiIcon type="securityApp" size="s" className="ouiIcon--mono" />
+          <span>Keamanan Akun &amp; MFA</span>
         </button>
         {userRole !== 'viewer' && (
           <button
@@ -250,7 +265,9 @@ export function SettingsView({
         )}
       </div>
 
-      {activeTab === 'dynamic-config' && userRole !== 'viewer' ? (
+      {activeTab === 'security' ? (
+        <MfaSettingsPanel />
+      ) : activeTab === 'dynamic-config' && userRole !== 'viewer' ? (
         <DynamicSettingsView userRole={userRole} />
       ) : activeTab === 'keys' && userRole === 'admin' ? (
         <ApiKeysView />

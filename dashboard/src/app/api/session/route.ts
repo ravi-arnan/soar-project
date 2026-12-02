@@ -126,6 +126,12 @@ async function readJsonBody(request: Request): Promise<unknown> {
 }
 
 export async function POST(request: Request): Promise<Response> {
+  if (process.env.ALLOW_LEGACY_TOKEN_LOGIN !== "true") {
+    return errorResponse(
+      "Login token legacy dinonaktifkan. Gunakan login akun dan MFA.",
+      403,
+    );
+  }
   if (!originAllowed(request)) {
     return errorResponse("origin tidak diizinkan", 403);
   }

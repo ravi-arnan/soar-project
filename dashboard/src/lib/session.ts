@@ -2,7 +2,9 @@ import { createHmac, createPublicKey, createVerify, timingSafeEqual, type JsonWe
 import { fleetBaseUrl } from "./requestGuard.ts";
 
 export const SESSION_COOKIE_NAME = "soar_session";
+export const MFA_COOKIE_NAME = "soar_mfa";
 const SESSION_TTL_SECONDS = 8 * 60 * 60;
+const MFA_CHALLENGE_TTL_SECONDS = 5 * 60;
 
 export type UserRole = "admin" | "analyst" | "viewer";
 
@@ -11,6 +13,13 @@ export interface SessionUser {
   role: UserRole;
   email?: string;
   name?: string;
+  totpEnabled?: boolean;
+}
+
+export interface SessionResolution {
+  user: SessionUser | null;
+  mfaPending: boolean;
+  authSource: "cloudflare" | "cookie" | null;
 }
 
 export function secretMatches(left: string, right: string): boolean {
@@ -97,8 +106,8 @@ export function isValidSession(value: string, secret: string, now = Date.now()):
   return parseSession(value, secret, now).valid;
 }
 
-export function sessionFromRequest(request: Request): string | null {
-  const prefix = `${SESSION_COOKIE_NAME}=`;
+export function cookieValueFromRequest(request: Request, cookieName: string): string | null {
+  const prefix = `${cookieName}=`;
   const value = (request.headers.get("cookie") ?? "")
     .split(";")
     .map((part) => part.trim())
@@ -106,16 +115,130 @@ export function sessionFromRequest(request: Request): string | null {
   return value ? value.slice(prefix.length) : null;
 }
 
+export function sessionFromRequest(request: Request): string | null {
+  return cookieValueFromRequest(request, SESSION_COOKIE_NAME);
+}
+
+export interface MfaChallengePayload {
+  username: string;
+  role: UserRole;
+  email?: string;
+  name?: string;
+}
+
+function mfaChallengeSignature(expires: string, payloadEncoded: string, secret: string): string {
+  return createHmac("sha256", secret).update(`soar-mfa-challenge:${expires}:${payloadEncoded}`).digest("base64url");
+}
+
+export function createMfaChallengeToken(
+  secret: string,
+  user: MfaChallengePayload,
+  now = Date.now(),
+): string {
+  const expires = String(Math.floor(now / 1000) + MFA_CHALLENGE_TTL_SECONDS);
+  const payloadEncoded = Buffer.from(JSON.stringify(user)).toString("base64url");
+  const sig = mfaChallengeSignature(expires, payloadEncoded, secret);
+  return `${expires}.${payloadEncoded}.${sig}`;
+}
+
+export function parseMfaChallengeToken(
+  token: string,
+  secret: string,
+  now = Date.now(),
+): { valid: boolean; user?: MfaChallengePayload } {
+  if (!token || !secret) return { valid: false };
+  const parts = token.split(".");
+  if (parts.length !== 3) return { valid: false };
+  const [expires, payloadEncoded, sig] = parts;
+  if (!expires || !payloadEncoded || !sig || !/^\d+$/.test(expires)) return { valid: false };
+  if (Number(expires) <= Math.floor(now / 1000)) return { valid: false };
+  if (!secretMatches(sig, mfaChallengeSignature(expires, payloadEncoded, secret))) return { valid: false };
+  try {
+    const user = JSON.parse(Buffer.from(payloadEncoded, "base64url").toString("utf-8")) as MfaChallengePayload;
+    if (!user.username || !["admin", "analyst", "viewer"].includes(user.role)) return { valid: false };
+    return { valid: true, user };
+  } catch {
+    return { valid: false };
+  }
+}
+
+function mfaSessionSignature(expires: string, identityB64: string, secret: string): string {
+  return createHmac("sha256", secret).update(`soar-mfa-ok:${expires}:${identityB64}`).digest("base64url");
+}
+
+export function createMfaSessionCookieValue(secret: string, identity: string, now = Date.now()): string {
+  const expires = String(Math.floor(now / 1000) + SESSION_TTL_SECONDS);
+  const identityB64 = Buffer.from(identity.trim().toLowerCase()).toString("base64url");
+  const sig = mfaSessionSignature(expires, identityB64, secret);
+  return `${expires}.${identityB64}.${sig}`;
+}
+
+export function isValidMfaSessionCookie(
+  value: string,
+  secret: string,
+  identity: string,
+  now = Date.now(),
+): boolean {
+  if (!value || !secret || !identity) return false;
+  const parts = value.split(".");
+  if (parts.length !== 3) return false;
+  const [expires, identityB64, sig] = parts;
+  if (!expires || !identityB64 || !sig || !/^\d+$/.test(expires)) return false;
+  if (Number(expires) <= Math.floor(now / 1000)) return false;
+  if (!secretMatches(sig, mfaSessionSignature(expires, identityB64, secret))) return false;
+  try {
+    const decoded = Buffer.from(identityB64, "base64url").toString("utf-8");
+    return decoded === identity.trim().toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+export function mfaSessionCookie(value: string, secure: boolean): string {
+  const attributes = [
+    `${MFA_COOKIE_NAME}=${value}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Strict",
+    `Max-Age=${SESSION_TTL_SECONDS}`,
+  ];
+  if (secure) attributes.push("Secure");
+  return attributes.join("; ");
+}
+
+export function clearCookieHeader(cookieName: string, secure: boolean): string {
+  return `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? "; Secure" : ""}`;
+}
+
+const MAX_SESSION_CACHE_ENTRIES = 2000;
 const emailRoleCache = new Map<string, { user: SessionUser; expires: number }>();
 const cfJwtCache = new Map<string, { email: string; expires: number }>();
 const lastTouchCache = new Map<string, number>();
 
-/** Hapus cache role email Cloudflare Access (dipanggil saat logout). */
+function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T): void {
+  if (cache.size >= MAX_SESSION_CACHE_ENTRIES && !cache.has(key)) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, value);
+}
+
+/** Hapus cache role email Cloudflare Access (atau seluruh cache saat user diubah/dihapus). */
 export function clearCachedEmailSession(email?: string | null): void {
   const normalized = email?.trim().toLowerCase();
   if (normalized) {
     emailRoleCache.delete(normalized);
+    for (const [jwtKey, entry] of cfJwtCache.entries()) {
+      if (entry.email === normalized) cfJwtCache.delete(jwtKey);
+    }
+    return;
   }
+  emailRoleCache.clear();
+  cfJwtCache.clear();
+}
+
+export function clearAllCachedEmailSessions(): void {
+  emailRoleCache.clear();
   cfJwtCache.clear();
 }
 
@@ -127,8 +250,8 @@ export function clearCfJwksCache(): void {
   cfJwksCache = null;
 }
 
-async function fetchCfJwks(teamDomain: string, now: number): Promise<CfJwk[]> {
-  if (cfJwksCache && cfJwksCache.domain === teamDomain && cfJwksCache.expires > now) {
+async function fetchCfJwks(teamDomain: string, now: number, forceRefresh = false): Promise<CfJwk[]> {
+  if (!forceRefresh && cfJwksCache && cfJwksCache.domain === teamDomain && cfJwksCache.expires > now) {
     return cfJwksCache.keys;
   }
   const cleanDomain = teamDomain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
@@ -152,7 +275,7 @@ export async function verifyCloudflareAccessJwt(
   expectedAud: string,
   now = Date.now(),
   jwksOverride?: CfJwk[],
-): Promise<{ valid: boolean; email?: string }> {
+): Promise<{ valid: boolean; email?: string; expMs?: number }> {
   const parts = jwtToken.trim().split(".");
   if (parts.length !== 3) return { valid: false };
   const [headerB64, payloadB64, sigB64] = parts;
@@ -176,8 +299,12 @@ export async function verifyCloudflareAccessJwt(
     const audList = Array.isArray(payload.aud) ? payload.aud : typeof payload.aud === "string" ? [payload.aud] : [];
     if (!expectedAud || !audList.includes(expectedAud)) return { valid: false };
 
-    const keys = jwksOverride ?? (await fetchCfJwks(teamDomain, now));
-    const jwk = keys.find((k) => k.kid === header.kid);
+    let keys = jwksOverride ?? (await fetchCfJwks(teamDomain, now));
+    let jwk = keys.find((k) => k.kid === header.kid);
+    if (!jwk && !jwksOverride) {
+      keys = await fetchCfJwks(teamDomain, now, true);
+      jwk = keys.find((k) => k.kid === header.kid);
+    }
     if (!jwk) return { valid: false };
 
     const pubKey = createPublicKey({ key: jwk, format: "jwk" });
@@ -188,7 +315,7 @@ export async function verifyCloudflareAccessJwt(
     if (!verifier.verify(pubKey, sigBuf)) return { valid: false };
 
     const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
-    return email ? { valid: true, email } : { valid: false };
+    return email ? { valid: true, email, expMs: payload.exp * 1000 } : { valid: false };
   } catch {
     return { valid: false };
   }
@@ -207,10 +334,14 @@ async function verifiedCloudflareEmail(request: Request, now: number): Promise<s
       if (cfEmailHeader && cfEmailHeader !== cachedJwt.email) return null;
       return cachedJwt.email;
     }
+    cfJwtCache.delete(cfJwt);
     const verified = await verifyCloudflareAccessJwt(cfJwt, teamDomain, expectedAud, now);
     if (!verified.valid || !verified.email) return null;
     if (cfEmailHeader && cfEmailHeader !== verified.email) return null;
-    cfJwtCache.set(cfJwt, { email: verified.email, expires: now + 5 * 60_000 });
+    const cacheUntil = Math.min(now + 5 * 60_000, verified.expMs ?? now + 5 * 60_000);
+    if (cacheUntil > now) {
+      setBoundedCache(cfJwtCache, cfJwt, { email: verified.email, expires: cacheUntil });
+    }
     return verified.email;
   }
 
@@ -232,7 +363,7 @@ export function touchUserLastLogin(identity: {
   const lastTouch = lastTouchCache.get(key) || 0;
   // Throttle agar tidak menulis ke SQLite lebih dari sekali per 5 menit
   if (now - lastTouch < 5 * 60_000) return;
-  lastTouchCache.set(key, now);
+  setBoundedCache(lastTouchCache, key, now);
 
   const commandToken = process.env.FLEET_COMMAND_TOKEN;
   if (!commandToken || (!identity.username && !identity.email)) return;
@@ -257,80 +388,130 @@ export function touchUserLastLogin(identity: {
   }
 }
 
-export async function resolveAuthorizedSession(
-  request: Request,
-  secret = process.env.DASHBOARD_LOGIN_TOKEN ?? "",
-  now = Date.now(),
-): Promise<SessionUser | null> {
-  // 1. Cloudflare Access Zero Trust (JWT terverifikasi RS256 JWKS)
-  const cfEmail = await verifiedCloudflareEmail(request, now);
-  if (cfEmail) {
-    const cached = emailRoleCache.get(cfEmail);
-    if (cached && cached.expires > now) {
-      return cached.user;
-    }
-
-    const adminEmail = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
-    if (adminEmail && cfEmail === adminEmail) {
-      const adminUser: SessionUser = {
-        username: "admin",
-        role: "admin",
-        email: cfEmail,
-        name: "SOAR Administrator",
-      };
-      touchUserLastLogin({ username: "admin", email: cfEmail });
-      emailRoleCache.set(cfEmail, { user: adminUser, expires: now + 5 * 60_000 });
-      return adminUser;
-    }
-
-    const commandToken = process.env.FLEET_COMMAND_TOKEN ?? "";
+async function fetchCfUserProfile(cfEmail: string, isBootstrapAdmin: boolean): Promise<SessionUser> {
+  const commandToken = process.env.FLEET_COMMAND_TOKEN ?? "";
+  if (isBootstrapAdmin) {
+    let totpEnabled = false;
     if (commandToken) {
       try {
-        const lookupUrl = `${fleetBaseUrl()}/api/users/lookup?email=${encodeURIComponent(cfEmail)}`;
-        const res = await fetch(lookupUrl, {
-          method: "GET",
-          headers: {
-            Accept: "application/json",
-            Authorization: `Bearer ${commandToken}`,
+        const res = await fetch(
+          `${fleetBaseUrl()}/api/auth/mfa/status?username=admin&email=${encodeURIComponent(cfEmail)}`,
+          {
+            method: "GET",
+            headers: { Accept: "application/json", Authorization: `Bearer ${commandToken}` },
+            cache: "no-store",
+            signal: AbortSignal.timeout(3000),
           },
-          cache: "no-store",
-          signal: AbortSignal.timeout(3000),
-        });
+        );
         if (res.ok) {
-          const data = await res.json();
-          if (data && data.user) {
-            const user: SessionUser = {
-              username: data.user.username,
-              role: data.user.role,
-              email: data.user.email || cfEmail,
-              name: data.user.name || data.user.username,
-            };
-            touchUserLastLogin({ username: user.username, email: cfEmail });
-            emailRoleCache.set(cfEmail, { user, expires: now + 5 * 60_000 });
-            return user;
-          }
+          const data = (await res.json()) as { totp_enabled?: boolean };
+          totpEnabled = Boolean(data?.totp_enabled);
         }
       } catch {
         // Fallback jika backend unreachable
       }
     }
-
-    const fallbackUser: SessionUser = {
-      username: cfEmail.split("@")[0],
-      role: "viewer",
+    return {
+      username: "admin",
+      role: "admin",
       email: cfEmail,
-      name: cfEmail,
+      name: "SOAR Administrator",
+      totpEnabled,
     };
-    emailRoleCache.set(cfEmail, { user: fallbackUser, expires: now + 5 * 60_000 });
-    return fallbackUser;
+  }
+
+  if (commandToken) {
+    try {
+      const lookupUrl = `${fleetBaseUrl()}/api/users/lookup?email=${encodeURIComponent(cfEmail)}`;
+      const res = await fetch(lookupUrl, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${commandToken}`,
+        },
+        cache: "no-store",
+        signal: AbortSignal.timeout(3000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.user) {
+          return {
+            username: data.user.username,
+            role: data.user.role,
+            email: data.user.email || cfEmail,
+            name: data.user.name || data.user.username,
+            totpEnabled: Boolean(data.user.totp_enabled),
+          };
+        }
+      }
+    } catch {
+      // Fallback jika backend unreachable
+    }
+  }
+
+  return {
+    username: cfEmail.split("@")[0],
+    role: "viewer",
+    email: cfEmail,
+    name: cfEmail,
+    totpEnabled: false,
+  };
+}
+
+export async function resolveSessionState(
+  request: Request,
+  secret = process.env.DASHBOARD_LOGIN_TOKEN ?? "",
+  now = Date.now(),
+): Promise<SessionResolution> {
+  // 1. Cloudflare Access Zero Trust (JWT terverifikasi RS256 JWKS)
+  const cfEmail = await verifiedCloudflareEmail(request, now);
+  if (cfEmail) {
+    const cached = emailRoleCache.get(cfEmail);
+    let user: SessionUser;
+    if (cached && cached.expires > now) {
+      user = cached.user;
+    } else {
+      const adminEmail = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
+      user = await fetchCfUserProfile(cfEmail, Boolean(adminEmail && cfEmail === adminEmail));
+      setBoundedCache(emailRoleCache, cfEmail, { user, expires: now + 5 * 60_000 });
+    }
+
+    if (user.totpEnabled) {
+      // Fail-closed: jika DASHBOARD_LOGIN_TOKEN tidak valid, MFA tetap tidak dianggap lolos.
+      const mfaCookie = validLoginToken(secret) ? cookieValueFromRequest(request, MFA_COOKIE_NAME) : null;
+      const mfaOk = Boolean(
+        validLoginToken(secret) &&
+          mfaCookie &&
+          isValidMfaSessionCookie(mfaCookie, secret, user.email || user.username, now),
+      );
+      if (!mfaOk) {
+        return { user, mfaPending: true, authSource: "cloudflare" };
+      }
+    }
+
+    touchUserLastLogin({ username: user.username, email: cfEmail });
+    return { user, mfaPending: false, authSource: "cloudflare" };
   }
 
   // 2. Cookie sesi resmi SOAR (HMAC-SHA256 HttpOnly SameSite=Strict)
-  if (!validLoginToken(secret)) return null;
+  if (!validLoginToken(secret)) return { user: null, mfaPending: false, authSource: null };
   const cookieValue = sessionFromRequest(request);
-  if (!cookieValue) return null;
+  if (!cookieValue) return { user: null, mfaPending: false, authSource: null };
   const parsed = parseSession(cookieValue, secret, now);
-  return parsed.valid && parsed.user ? parsed.user : null;
+  if (parsed.valid && parsed.user) {
+    return { user: parsed.user, mfaPending: false, authSource: "cookie" };
+  }
+  return { user: null, mfaPending: false, authSource: null };
+}
+
+export async function resolveAuthorizedSession(
+  request: Request,
+  secret = process.env.DASHBOARD_LOGIN_TOKEN ?? "",
+  now = Date.now(),
+): Promise<SessionUser | null> {
+  const res = await resolveSessionState(request, secret, now);
+  if (!res.user || res.mfaPending) return null;
+  return res.user;
 }
 
 export function getAuthorizedSession(
