@@ -174,22 +174,22 @@ const CALLOUT_STYLES: Record<
   { wrap: string; iconColor: string; icon: WuiIconType }
 > = {
   primary: {
-    wrap: 'bg-[#F4F9FD] border-[#C5E0F5] border-l-[#006BB4] text-[#1A1C21]',
+    wrap: 'bg-[#F4F9FD] border-[#C5E0F5] text-[#1A1C21]',
     iconColor: 'text-[#006BB4]',
     icon: 'iInCircle',
   },
   success: {
-    wrap: 'bg-[#F1FAF9] border-[#BBDEDB] border-l-[#017D73] text-[#1A1C21]',
+    wrap: 'bg-[#F1FAF9] border-[#BBDEDB] text-[#1A1C21]',
     iconColor: 'text-[#017D73]',
     icon: 'checkInCircleFilled',
   },
   warning: {
-    wrap: 'bg-[#FFFDF5] border-[#F6DF98] border-l-[#F5A700] text-[#1A1C21]',
+    wrap: 'bg-[#FFFDF5] border-[#F6DF98] text-[#1A1C21]',
     iconColor: 'text-[#935E00]',
     icon: 'alert',
   },
   danger: {
-    wrap: 'bg-[#FDF5F5] border-[#F3C5C3] border-l-[#BD271E] text-[#1A1C21]',
+    wrap: 'bg-[#FDF5F5] border-[#F3C5C3] text-[#1A1C21]',
     iconColor: 'text-[#BD271E]',
     icon: 'crossInCircleFilled',
   },
@@ -209,7 +209,7 @@ export function WuiCallOut({
   const cfg = CALLOUT_STYLES[tone];
   return (
     <div
-      className={`border border-l-[3px] rounded-[4px] px-3.5 py-2.5 text-[12px] flex items-start gap-2.5 ${cfg.wrap} ${className}`}
+      className={`border rounded-[4px] px-3.5 py-2.5 text-[12px] flex items-start gap-2.5 ${cfg.wrap} ${className}`}
     >
       <WuiIcon type={cfg.icon} size="m" className={`mt-0.5 ${cfg.iconColor}`} />
       <div className="min-w-0 flex-1">
