@@ -377,7 +377,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA temp_store = MEMORY;
-        PRAGMA cache_size = -8000;
+        PRAGMA cache_size = -32000;
         PRAGMA busy_timeout = 10000;
 
         CREATE TABLE IF NOT EXISTS alerts (
@@ -401,11 +401,16 @@ fn init_schema(conn: &Connection) -> Result<()> {
             UNIQUE(index_name, doc_id)
         );
 
-        CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(ts_epoch_ms DESC);
+        DROP INDEX IF EXISTS idx_alerts_ts;
         CREATE INDEX IF NOT EXISTS idx_alerts_agent_ts ON alerts(agent_id, ts_epoch_ms DESC);
         CREATE INDEX IF NOT EXISTS idx_alerts_level_ts ON alerts(rule_level, ts_epoch_ms DESC);
         CREATE INDEX IF NOT EXISTS idx_alerts_path ON alerts(syscheck_path);
         CREATE INDEX IF NOT EXISTS idx_alerts_index_ts ON alerts(index_name, ts_epoch_ms DESC);
+        CREATE INDEX IF NOT EXISTS idx_alerts_covering
+            ON alerts(ts_epoch_ms DESC, index_name, rule_level, agent_id, agent_name, syscheck_path, rule_id);
+        CREATE INDEX IF NOT EXISTS idx_alerts_mitre_partial
+            ON alerts(ts_epoch_ms DESC, agent_id, rule_id, rule_level, rule_desc, ts_iso, agent_name, mitre_ids_json)
+            WHERE mitre_ids_json != '[]';
 
         CREATE VIRTUAL TABLE IF NOT EXISTS alerts_fts USING fts5(
             searchable_text,
@@ -1231,25 +1236,6 @@ fn compile_fts_or_substr(raw_query: &str, params: &mut Vec<SqlValue>) -> String 
     format!("INSTR(searchable_text, ?{}) > 0", idx)
 }
 
-enum AggAcc<'a> {
-    Filters {
-        name: &'a str,
-        buckets: Vec<(&'a str, &'a Value, u64)>,
-    },
-    DateHistogram {
-        name: &'a str,
-        offset: FixedOffset,
-        min_doc_count: u64,
-        day_counts: BTreeMap<String, (i64, u64)>,
-    },
-    Terms {
-        name: &'a str,
-        norm_field: &'a str,
-        size: usize,
-        counts: HashMap<String, u64>,
-    },
-}
-
 fn compute_aggregations(
     conn: &Connection,
     where_clause: &str,
@@ -1262,32 +1248,124 @@ fn compute_aggregations(
         return Ok(out);
     }
 
-    let mut needs_mitre = false;
-    let mut accs: Vec<AggAcc<'_>> = Vec::with_capacity(aggs_obj.len());
+    // Eksekusi agregasi langsung di SQLite agar memanfaatkan covering index tanpa alokasi per-baris di Rust.
     for (agg_name, agg_spec) in aggs_obj {
         if let Some(filters_spec) = agg_spec
             .get("filters")
             .and_then(|v| v.get("filters"))
             .and_then(|v| v.as_object())
         {
-            let buckets = filters_spec
-                .iter()
-                .map(|(k, q)| (k.as_str(), q, 0u64))
-                .collect();
-            accs.push(AggAcc::Filters {
-                name: agg_name.as_str(),
-                buckets,
-            });
+            let mut bucket_map = Map::new();
+            if filters_spec.is_empty() {
+                out.insert(agg_name.clone(), json!({ "buckets": bucket_map }));
+                continue;
+            }
+            let mut agg_params = params.to_vec();
+            let mut bucket_names = Vec::with_capacity(filters_spec.len());
+            let mut select_exprs = Vec::with_capacity(filters_spec.len());
+            for (bname, q) in filters_spec {
+                let mut trial_params = agg_params.clone();
+                let cond = match compile_query(q, &mut trial_params, now) {
+                    Ok(sql) => {
+                        agg_params = trial_params;
+                        sql
+                    }
+                    Err(_) => "1 = 0".to_string(),
+                };
+                bucket_names.push(bname.as_str());
+                select_exprs.push(format!("COALESCE(SUM(CASE WHEN ({}) THEN 1 ELSE 0 END), 0)", cond));
+            }
+            let sql = format!("SELECT {} FROM alerts WHERE ({})", select_exprs.join(", "), where_clause);
+            let mut stmt = conn.prepare(&sql)?;
+            let counts: Vec<u64> = stmt.query_row(rusqlite::params_from_iter(agg_params.iter()), |row| {
+                let mut vals = Vec::with_capacity(bucket_names.len());
+                for idx in 0..bucket_names.len() {
+                    let c: i64 = row.get(idx)?;
+                    vals.push(c.max(0) as u64);
+                }
+                Ok(vals)
+            })?;
+            for (bname, count) in bucket_names.into_iter().zip(counts) {
+                bucket_map.insert(bname.to_string(), json!({ "doc_count": count }));
+            }
+            out.insert(agg_name.clone(), json!({ "buckets": bucket_map }));
         } else if let Some(dh_spec) = agg_spec.get("date_histogram").and_then(|v| v.as_object()) {
             let tz_str = dh_spec.get("time_zone").and_then(|v| v.as_str()).unwrap_or("+00:00");
             let offset = parse_tz_offset(tz_str).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
             let min_doc_count = dh_spec.get("min_doc_count").and_then(|v| v.as_u64()).unwrap_or(0);
-            accs.push(AggAcc::DateHistogram {
-                name: agg_name.as_str(),
-                offset,
-                min_doc_count,
-                day_counts: BTreeMap::new(),
-            });
+            let offset_ms = i64::from(offset.local_minus_utc()) * 1000;
+
+            let mut agg_params = params.to_vec();
+            let off_idx = push_param(&mut agg_params, SqlValue::Integer(offset_ms));
+            let sql = format!(
+                "SELECT date(CASE WHEN (ts_epoch_ms + ?{off}) >= 0 THEN (ts_epoch_ms + ?{off}) / 1000 ELSE (ts_epoch_ms + ?{off} - 999) / 1000 END, 'unixepoch') AS day_key, COUNT(*) \
+                 FROM alerts WHERE ({where_clause}) \
+                 GROUP BY day_key ORDER BY day_key ASC",
+                off = off_idx,
+                where_clause = where_clause
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(agg_params.iter()), |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))
+            })?;
+
+            let mut filled: BTreeMap<String, (i64, u64)> = BTreeMap::new();
+            for row in rows {
+                let (day_opt, count_raw) = row?;
+                let Some(day_key) = day_opt else {
+                    continue;
+                };
+                let Ok(date) = NaiveDate::parse_from_str(&day_key, "%Y-%m-%d") else {
+                    continue;
+                };
+                let day_start_ms = date
+                    .and_hms_opt(0, 0, 0)
+                    .and_then(|n| offset.from_local_datetime(&n).single())
+                    .map(|dt| dt.timestamp_millis())
+                    .unwrap_or(0);
+                filled.insert(day_key, (day_start_ms, count_raw.max(0) as u64));
+            }
+
+            if min_doc_count == 0 && filled.len() >= 2 {
+                if let (Some(first_key), Some(last_key)) = (
+                    filled.keys().next().cloned(),
+                    filled.keys().next_back().cloned(),
+                ) {
+                    if let (Ok(mut cur_d), Ok(end_d)) = (
+                        NaiveDate::parse_from_str(&first_key, "%Y-%m-%d"),
+                        NaiveDate::parse_from_str(&last_key, "%Y-%m-%d"),
+                    ) {
+                        while cur_d <= end_d {
+                            let k = cur_d.format("%Y-%m-%d").to_string();
+                            filled.entry(k).or_insert_with(|| {
+                                let ms = cur_d
+                                    .and_hms_opt(0, 0, 0)
+                                    .and_then(|n| offset.from_local_datetime(&n).single())
+                                    .map(|dt| dt.timestamp_millis())
+                                    .unwrap_or(0);
+                                (ms, 0)
+                            });
+                            match cur_d.succ_opt() {
+                                Some(next_d) => cur_d = next_d,
+                                None => break,
+                            }
+                        }
+                    }
+                }
+            }
+
+            let buckets: Vec<Value> = filled
+                .into_iter()
+                .filter(|(_, (_, count))| *count >= min_doc_count)
+                .map(|(day_str, (key_ms, doc_count))| {
+                    json!({
+                        "key_as_string": day_str,
+                        "key": key_ms,
+                        "doc_count": doc_count,
+                    })
+                })
+                .collect();
+            out.insert(agg_name.clone(), json!({ "buckets": buckets }));
         } else if let Some(terms_spec) = agg_spec.get("terms").and_then(|v| v.as_object()) {
             let field = terms_spec.get("field").and_then(|v| v.as_str()).unwrap_or("");
             let size = terms_spec
@@ -1296,254 +1374,67 @@ fn compute_aggregations(
                 .unwrap_or(10)
                 .clamp(1, 500) as usize;
             let norm_field = field.trim_end_matches(".keyword");
-            if matches!(norm_field, "rule.mitre.id" | "mitre.id") {
-                needs_mitre = true;
-            }
-            accs.push(AggAcc::Terms {
-                name: agg_name.as_str(),
-                norm_field,
-                size,
-                counts: HashMap::new(),
-            });
-        }
-    }
 
-    if accs.is_empty() {
-        return Ok(out);
-    }
-
-    // Streaming 1-pass ke accumulator bucket: memori O(buckets), bukan O(total_rows).
-    let sql = format!(
-        "SELECT ts_epoch_ms, rule_level, agent_name, syscheck_path, rule_id, mitre_ids_json FROM alerts WHERE {}",
-        where_clause
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
-
-    while let Some(r) = rows.next()? {
-        let ts_ms: i64 = r.get(0)?;
-        let level: i64 = r.get(1)?;
-        let agent_name: String = r.get(2)?;
-        let syscheck_path: Option<String> = r.get(3)?;
-        let rule_id: String = r.get(4)?;
-        let mitre_ids: Vec<String> = if needs_mitre {
-            let mitre_json: String = r.get(5)?;
-            serde_json::from_str(&mitre_json).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-
-        for acc in &mut accs {
-            match acc {
-                AggAcc::Filters { buckets, .. } => {
-                    for (_, filter_query, count) in buckets.iter_mut() {
-                        if row_matches_filter_agg(level, ts_ms, &agent_name, filter_query, now) {
-                            *count += 1;
-                        }
+            let buckets: Vec<Value> = match norm_field {
+                "agent.name" | "agent_name" | "syscheck.path" | "rule.id" | "rule_id" => {
+                    let col = match norm_field {
+                        "agent.name" | "agent_name" => "agent_name",
+                        "syscheck.path" => "syscheck_path",
+                        _ => "rule_id",
+                    };
+                    let mut agg_params = params.to_vec();
+                    let limit_idx = push_param(&mut agg_params, SqlValue::Integer(size as i64));
+                    let sql = format!(
+                        "SELECT {col} AS k, COUNT(*) AS c FROM alerts \
+                         WHERE ({where_clause}) AND {col} IS NOT NULL AND {col} != '' \
+                         GROUP BY k ORDER BY c DESC, k ASC LIMIT ?{limit_idx}",
+                        col = col,
+                        where_clause = where_clause,
+                        limit_idx = limit_idx
+                    );
+                    let mut stmt = conn.prepare(&sql)?;
+                    let rows = stmt.query_map(rusqlite::params_from_iter(agg_params.iter()), |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                    })?;
+                    let mut out_buckets = Vec::new();
+                    for row in rows {
+                        let (k, c) = row?;
+                        out_buckets.push(json!({ "key": k, "doc_count": c.max(0) as u64 }));
                     }
+                    out_buckets
                 }
-                AggAcc::DateHistogram { offset, day_counts, .. } => {
-                    if let Some(utc_dt) = DateTime::<Utc>::from_timestamp_millis(ts_ms) {
-                        let local_dt = utc_dt.with_timezone(offset);
-                        let day_key = local_dt.format("%Y-%m-%d").to_string();
-                        if let Some((_, c)) = day_counts.get_mut(&day_key) {
-                            *c += 1;
-                        } else {
-                            let day_start_ms = local_dt
-                                .date_naive()
-                                .and_hms_opt(0, 0, 0)
-                                .and_then(|naive| offset.from_local_datetime(&naive).single())
-                                .map(|dt| dt.timestamp_millis())
-                                .unwrap_or(ts_ms);
-                            day_counts.insert(day_key, (day_start_ms, 1));
+                "rule.mitre.id" | "mitre.id" => {
+                    let sql = format!(
+                        "SELECT mitre_ids_json FROM alerts WHERE ({}) AND mitre_ids_json != '[]'",
+                        where_clause
+                    );
+                    let mut stmt = conn.prepare(&sql)?;
+                    let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
+                        r.get::<_, String>(0)
+                    })?;
+                    let mut counts: HashMap<String, u64> = HashMap::new();
+                    for row in rows {
+                        let mjson = row?;
+                        let ids: Vec<String> = serde_json::from_str(&mjson).unwrap_or_default();
+                        for m in ids {
+                            *counts.entry(m).or_insert(0) += 1;
                         }
                     }
+                    let mut pairs: Vec<(String, u64)> = counts.into_iter().collect();
+                    pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    pairs.truncate(size);
+                    pairs
+                        .into_iter()
+                        .map(|(k, c)| json!({ "key": k, "doc_count": c }))
+                        .collect()
                 }
-                AggAcc::Terms { norm_field, counts, .. } => match *norm_field {
-                    "agent.name" | "agent_name" => {
-                        if !agent_name.is_empty() {
-                            *counts.entry(agent_name.clone()).or_insert(0) += 1;
-                        }
-                    }
-                    "syscheck.path" => {
-                        if let Some(p) = &syscheck_path {
-                            if !p.is_empty() {
-                                *counts.entry(p.clone()).or_insert(0) += 1;
-                            }
-                        }
-                    }
-                    "rule.id" | "rule_id" => {
-                        if !rule_id.is_empty() {
-                            *counts.entry(rule_id.clone()).or_insert(0) += 1;
-                        }
-                    }
-                    "rule.mitre.id" | "mitre.id" => {
-                        for m in &mitre_ids {
-                            *counts.entry(m.clone()).or_insert(0) += 1;
-                        }
-                    }
-                    _ => {}
-                },
-            }
-        }
-    }
-
-    for acc in accs {
-        match acc {
-            AggAcc::Filters { name, buckets } => {
-                let mut bucket_map = Map::new();
-                for (bname, _, count) in buckets {
-                    bucket_map.insert(bname.to_string(), json!({ "doc_count": count }));
-                }
-                out.insert(name.to_string(), json!({ "buckets": bucket_map }));
-            }
-            AggAcc::DateHistogram {
-                name,
-                offset,
-                min_doc_count,
-                day_counts,
-            } => {
-                let mut filled = day_counts;
-                if min_doc_count == 0 && filled.len() >= 2 {
-                    if let (Some(first_key), Some(last_key)) = (
-                        filled.keys().next().cloned(),
-                        filled.keys().next_back().cloned(),
-                    ) {
-                        if let (Ok(mut cur_d), Ok(end_d)) = (
-                            NaiveDate::parse_from_str(&first_key, "%Y-%m-%d"),
-                            NaiveDate::parse_from_str(&last_key, "%Y-%m-%d"),
-                        ) {
-                            while cur_d <= end_d {
-                                let k = cur_d.format("%Y-%m-%d").to_string();
-                                filled.entry(k).or_insert_with(|| {
-                                    let ms = cur_d
-                                        .and_hms_opt(0, 0, 0)
-                                        .and_then(|n| offset.from_local_datetime(&n).single())
-                                        .map(|dt| dt.timestamp_millis())
-                                        .unwrap_or(0);
-                                    (ms, 0)
-                                });
-                                match cur_d.succ_opt() {
-                                    Some(next_d) => cur_d = next_d,
-                                    None => break,
-                                }
-                            }
-                        }
-                    }
-                }
-                let buckets: Vec<Value> = filled
-                    .into_iter()
-                    .filter(|(_, (_, count))| *count >= min_doc_count)
-                    .map(|(day_str, (key_ms, doc_count))| {
-                        json!({
-                            "key_as_string": day_str,
-                            "key": key_ms,
-                            "doc_count": doc_count,
-                        })
-                    })
-                    .collect();
-                out.insert(name.to_string(), json!({ "buckets": buckets }));
-            }
-            AggAcc::Terms {
-                name,
-                size,
-                counts,
-                ..
-            } => {
-                let mut pairs: Vec<(String, u64)> = counts.into_iter().collect();
-                pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                pairs.truncate(size);
-                let buckets: Vec<Value> = pairs
-                    .into_iter()
-                    .map(|(k, c)| json!({ "key": k, "doc_count": c }))
-                    .collect();
-                out.insert(name.to_string(), json!({ "buckets": buckets }));
-            }
+                _ => Vec::new(),
+            };
+            out.insert(agg_name.clone(), json!({ "buckets": buckets }));
         }
     }
 
     Ok(out)
-}
-
-fn row_matches_filter_agg(
-    rule_level: i64,
-    ts_ms: i64,
-    agent_name: &str,
-    filter_query: &Value,
-    now: DateTime<Utc>,
-) -> bool {
-    let Some(obj) = filter_query.as_object() else {
-        return false;
-    };
-    if let Some(range) = obj.get("range").and_then(|v| v.as_object()) {
-        for (field, cond_val) in range {
-            let Some(cond) = cond_val.as_object() else {
-                continue;
-            };
-            match field.trim_end_matches(".keyword") {
-                "rule.level" | "rule_level" => {
-                    if let Some(gte) = cond.get("gte").and_then(|v| v.as_i64()) {
-                        if rule_level < gte {
-                            return false;
-                        }
-                    }
-                    if let Some(gt) = cond.get("gt").and_then(|v| v.as_i64()) {
-                        if rule_level <= gt {
-                            return false;
-                        }
-                    }
-                    if let Some(lte) = cond.get("lte").and_then(|v| v.as_i64()) {
-                        if rule_level > lte {
-                            return false;
-                        }
-                    }
-                    if let Some(lt) = cond.get("lt").and_then(|v| v.as_i64()) {
-                        if rule_level >= lt {
-                            return false;
-                        }
-                    }
-                }
-                "@timestamp" | "timestamp" => {
-                    if let Some(v) = cond.get("gte").and_then(val_to_time_str) {
-                        if let Some(ms) = parse_opensearch_time(&v, now, false) {
-                            if ts_ms < ms {
-                                return false;
-                            }
-                        }
-                    }
-                    if let Some(v) = cond.get("gt").and_then(val_to_time_str) {
-                        if let Some(ms) = parse_opensearch_time(&v, now, true) {
-                            if ts_ms <= ms {
-                                return false;
-                            }
-                        }
-                    }
-                    if let Some(v) = cond.get("lte").and_then(val_to_time_str) {
-                        if let Some(ms) = parse_opensearch_time(&v, now, true) {
-                            if ts_ms > ms {
-                                return false;
-                            }
-                        }
-                    }
-                    if let Some(v) = cond.get("lt").and_then(val_to_time_str) {
-                        if let Some(ms) = parse_opensearch_time(&v, now, false) {
-                            if ts_ms >= ms {
-                                return false;
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        return true;
-    }
-    if let Some(term) = obj.get("term").and_then(|v| v.as_object()) {
-        if let Some(v) = term.get("agent.name").and_then(|x| x.as_str()) {
-            return agent_name == v;
-        }
-    }
-    false
 }
 
 /// Parse timezone seperti `+08:00`, `-05:00`, `+0800`, atau `Z`/`UTC`.
@@ -1710,4 +1601,79 @@ pub fn parse_opensearch_time(raw: &str, now: DateTime<Utc>, is_upper_bound: bool
         return Some(Utc.from_utc_datetime(&dt).timestamp_millis());
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_plans_use_covering_and_partial_indexes() {
+        let store = AlertStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+
+        let explain = |sql: &str| -> String {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {}", sql)).unwrap();
+            let rows: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            rows.join(" | ")
+        };
+
+        let count_plan = explain(
+            "SELECT COUNT(*) FROM alerts WHERE (index_name LIKE 'wazuh-alerts-%' ESCAPE '\\') AND ts_epoch_ms >= 1000 AND ts_epoch_ms <= 2000",
+        );
+        assert!(
+            count_plan.contains("COVERING INDEX idx_alerts_covering"),
+            "unexpected count plan: {}",
+            count_plan
+        );
+
+        let filters_plan = explain(
+            "SELECT COALESCE(SUM(CASE WHEN (rule_level >= 12) THEN 1 ELSE 0 END), 0) FROM alerts WHERE (index_name LIKE 'wazuh-alerts-%' ESCAPE '\\') AND ts_epoch_ms >= 1000 AND ts_epoch_ms <= 2000",
+        );
+        assert!(
+            filters_plan.contains("COVERING INDEX idx_alerts_covering"),
+            "unexpected filters plan: {}",
+            filters_plan
+        );
+
+        let dh_plan = explain(
+            "SELECT date((ts_epoch_ms + 28800000) / 1000, 'unixepoch') AS day_key, COUNT(*) FROM alerts WHERE (index_name LIKE 'wazuh-alerts-%' ESCAPE '\\') AND ts_epoch_ms >= 1000 AND ts_epoch_ms <= 2000 GROUP BY day_key ORDER BY day_key ASC",
+        );
+        assert!(
+            dh_plan.contains("COVERING INDEX idx_alerts_covering"),
+            "unexpected date_histogram plan: {}",
+            dh_plan
+        );
+
+        let terms_plan = explain(
+            "SELECT agent_name AS k, COUNT(*) AS c FROM alerts WHERE (index_name LIKE 'wazuh-alerts-%' ESCAPE '\\') AND ts_epoch_ms >= 1000 AND ts_epoch_ms <= 2000 AND agent_name IS NOT NULL AND agent_name != '' GROUP BY k ORDER BY c DESC, k ASC LIMIT 5",
+        );
+        assert!(
+            terms_plan.contains("COVERING INDEX idx_alerts_covering"),
+            "unexpected terms plan: {}",
+            terms_plan
+        );
+
+        let crit_hits_plan = explain(
+            "SELECT index_name, doc_id, source_json FROM alerts WHERE (index_name LIKE 'wazuh-alerts-%' ESCAPE '\\') AND ts_epoch_ms >= 1000 AND ts_epoch_ms <= 2000 AND rule_level >= 12 ORDER BY ts_epoch_ms DESC LIMIT 1000",
+        );
+        assert!(
+            crit_hits_plan.contains("INDEX idx_alerts_covering"),
+            "unexpected crit hits plan: {}",
+            crit_hits_plan
+        );
+
+        let mitre_plan = explain(
+            "SELECT mitre_ids_json, rule_id, rule_level, rule_desc, ts_iso, agent_id, agent_name FROM alerts WHERE mitre_ids_json != '[]' ORDER BY ts_epoch_ms DESC",
+        );
+        assert!(
+            mitre_plan.contains("COVERING INDEX idx_alerts_mitre_partial"),
+            "unexpected mitre plan: {}",
+            mitre_plan
+        );
+    }
 }
