@@ -476,12 +476,6 @@ export const WazuhHeader = React.memo(function WazuhHeader({
                       Notifikasi Sistem
                     </div>
                     <div className="flex items-center gap-2">
-                      {runningTasksCount > 0 && (
-                        <span className="px-1.5 py-0.5 bg-[#E6F1FA] text-[#006BB4] text-[10px] font-semibold rounded-[3px] inline-flex items-center gap-1 tabular-nums">
-                          <WuiIcon type="refresh" size={10} className="animate-spin" />
-                          {runningTasksCount} berjalan
-                        </span>
-                      )}
                       {totalThreats > 0 && (
                         <button
                           type="button"
@@ -521,21 +515,17 @@ export const WazuhHeader = React.memo(function WazuhHeader({
                             const isDone =
                               t.status === 'succeeded' || t.status === 'done';
                             const badgeText = t.active
-                              ? t.status === 'queued'
-                                ? 'Antre'
-                                : 'Berjalan'
+                              ? null
                               : isDone
                                 ? 'Selesai'
                                 : isError
                                   ? 'Gagal'
                                   : t.status;
-                            const badgeClass = t.active
-                              ? 'bg-[#E6F1FA] text-[#006BB4]'
-                              : isDone
-                                ? 'bg-[#E6F4EA] text-[#017D73]'
-                                : isError
-                                  ? 'bg-[#FCEAEA] text-[#BD271E]'
-                                  : 'bg-[#FFF5E6] text-[#935E00]';
+                            const badgeClass = isDone
+                              ? 'bg-[#E6F4EA] text-[#017D73]'
+                              : isError
+                                ? 'bg-[#FCEAEA] text-[#BD271E]'
+                                : 'bg-[#FFF5E6] text-[#935E00]';
                             return (
                               <div
                                 key={t.id}
@@ -580,11 +570,13 @@ export const WazuhHeader = React.memo(function WazuhHeader({
                                       <span className="font-semibold text-[#1A1C21] truncate">
                                         {taskKindLabel(t.kind)} · {t.agent_name}
                                       </span>
-                                      <span
-                                        className={`px-1.5 py-0 rounded-[3px] text-[10px] font-semibold shrink-0 ${badgeClass}`}
-                                      >
-                                        {badgeText}
-                                      </span>
+                                      {badgeText && (
+                                        <span
+                                          className={`px-1.5 py-0 rounded-[3px] text-[10px] font-semibold shrink-0 ${badgeClass}`}
+                                        >
+                                          {badgeText}
+                                        </span>
+                                      )}
                                     </div>
                                     {t.target && (
                                       <div className="font-mono text-[11px] text-[#343741] truncate mt-0.5">

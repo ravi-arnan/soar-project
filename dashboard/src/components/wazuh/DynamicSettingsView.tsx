@@ -303,8 +303,9 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
     fallback: null,
   });
 
-  // Saved API Keys inline add form
+  // Saved API Keys inline add/edit form
   const [showAddSavedKey, setShowAddSavedKey] = useState(false);
+  const [editingSavedKeyId, setEditingSavedKeyId] = useState<string | null>(null);
   const [newSavedKey, setNewSavedKey] = useState<{
     name: string;
     provider: string;
@@ -642,30 +643,8 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
     });
   };
 
-  const handleAddNewSavedKey = async () => {
-    const meta = getProviderMeta(newSavedKey.provider);
-    if (!newSavedKey.api_key.trim() && newSavedKey.provider !== 'custom') {
-      const msg = 'Masukkan API Key sebelum menyimpan profil baru.';
-      setSavedKeysFeedback({ tone: 'danger', text: msg });
-      setError(msg);
-      return;
-    }
-    const id = `key_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const entry: SavedAiKey = {
-      id,
-      name: newSavedKey.name.trim() || `${meta.shortLabel} (${newSavedKey.model || meta.defaultModel})`,
-      provider: newSavedKey.provider,
-      model: newSavedKey.model.trim() || meta.defaultModel,
-      base_url: newSavedKey.base_url.trim(),
-      api_key: newSavedKey.api_key.trim(),
-      has_api_key: Boolean(newSavedKey.api_key.trim()),
-      models: newSavedKey.models,
-      models_updated_at: newSavedKey.models.length > 0 ? new Date().toISOString() : '',
-    };
-    const ok = await persistSavedKeys([...savedKeys, entry], {
-      successText: `API key '${entry.name}' berhasil disimpan ke server.`,
-    });
-    if (!ok) return;
+  const resetSavedKeyForm = () => {
+    setEditingSavedKeyId(null);
     setNewSavedKey({
       name: '',
       provider: 'experiential',
@@ -675,6 +654,116 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
       models: [],
     });
     setNewSavedModelsStatus(null);
+    setShowNewSavedKey(false);
+  };
+
+  const openEditSavedKey = (sk: SavedAiKey) => {
+    if (editingSavedKeyId === sk.id && showAddSavedKey) {
+      resetSavedKeyForm();
+      setShowAddSavedKey(false);
+      return;
+    }
+    setEditingSavedKeyId(sk.id);
+    setNewSavedKey({
+      name: sk.name || '',
+      provider: sk.provider || 'custom',
+      model: sk.model || getProviderMeta(sk.provider).defaultModel,
+      api_key: '',
+      base_url: sk.base_url || '',
+      models: sk.models || [],
+    });
+    setShowNewSavedKey(false);
+    setNewSavedModelsStatus(
+      sk.models && sk.models.length > 0 ? `${sk.models.length} model tersimpan` : null
+    );
+    setSavedKeysFeedback(null);
+    setShowAddSavedKey(true);
+  };
+
+  const buildUpdatedSavedEntry = (existing: SavedAiKey): { nextEntry: SavedAiKey; extraAiFields: Partial<AiConfig> } => {
+    const meta = getProviderMeta(newSavedKey.provider);
+    const trimmedKey = newSavedKey.api_key.trim();
+    const trimmedBase = newSavedKey.base_url.trim();
+    const resolvedModel = newSavedKey.model.trim() || meta.defaultModel;
+    const resolvedName = newSavedKey.name.trim() || `${meta.shortLabel} (${resolvedModel})`;
+    const nextEntry: SavedAiKey = {
+      ...existing,
+      name: resolvedName,
+      provider: newSavedKey.provider,
+      model: resolvedModel,
+      base_url: trimmedBase,
+      api_key: trimmedKey || existing.api_key || '',
+      has_api_key: Boolean(trimmedKey || existing.has_api_key || (existing.api_key && existing.api_key.trim())),
+      models: newSavedKey.models,
+      models_updated_at: newSavedKey.models.length > 0 ? new Date().toISOString() : existing.models_updated_at || '',
+    };
+    const extraAiFields: Partial<AiConfig> = {
+      ...(aiConfig.primary_saved_key_id === existing.id
+        ? {
+            provider: nextEntry.provider,
+            model: nextEntry.model,
+            custom_base_url: nextEntry.base_url || '',
+          }
+        : {}),
+      ...(aiConfig.fallback_saved_key_id === existing.id
+        ? {
+            fallback_provider: nextEntry.provider,
+            fallback_model: nextEntry.model,
+            fallback_base_url: nextEntry.base_url || '',
+          }
+        : {}),
+    };
+    return { nextEntry, extraAiFields };
+  };
+
+  const handleSaveSavedKeyForm = async () => {
+    const meta = getProviderMeta(newSavedKey.provider);
+    const trimmedKey = newSavedKey.api_key.trim();
+    const trimmedBase = newSavedKey.base_url.trim();
+    const resolvedModel = newSavedKey.model.trim() || meta.defaultModel;
+    const resolvedName = newSavedKey.name.trim() || `${meta.shortLabel} (${resolvedModel})`;
+
+    if (editingSavedKeyId) {
+      const existing = savedKeys.find((item) => item.id === editingSavedKeyId);
+      if (!existing) {
+        setSavedKeysFeedback({ tone: 'danger', text: 'Profil API Key yang diedit tidak ditemukan.' });
+        return;
+      }
+      const { nextEntry, extraAiFields } = buildUpdatedSavedEntry(existing);
+      const nextSavedKeys = savedKeys.map((item) => (item.id === editingSavedKeyId ? nextEntry : item));
+      const ok = await persistSavedKeys(nextSavedKeys, {
+        extraAiFields,
+        successText: `Profil '${nextEntry.name}' berhasil diperbarui.`,
+      });
+      if (!ok) return;
+      resetSavedKeyForm();
+      setShowAddSavedKey(false);
+      return;
+    }
+
+    if (!trimmedKey && newSavedKey.provider !== 'custom') {
+      const msg = 'Masukkan API Key sebelum menyimpan profil baru.';
+      setSavedKeysFeedback({ tone: 'danger', text: msg });
+      setError(msg);
+      return;
+    }
+    const id = `key_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const entry: SavedAiKey = {
+      id,
+      name: resolvedName,
+      provider: newSavedKey.provider,
+      model: resolvedModel,
+      base_url: trimmedBase,
+      api_key: trimmedKey,
+      has_api_key: Boolean(trimmedKey),
+      models: newSavedKey.models,
+      models_updated_at: newSavedKey.models.length > 0 ? new Date().toISOString() : '',
+    };
+    const ok = await persistSavedKeys([...savedKeys, entry], {
+      successText: `API key '${entry.name}' berhasil disimpan ke server.`,
+    });
+    if (!ok) return;
+    resetSavedKeyForm();
     setShowAddSavedKey(false);
   };
 
@@ -1004,7 +1093,15 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
             </div>
             <button
               type="button"
-              onClick={() => setShowAddSavedKey(!showAddSavedKey)}
+              onClick={() => {
+                if (showAddSavedKey) {
+                  resetSavedKeyForm();
+                  setShowAddSavedKey(false);
+                } else {
+                  resetSavedKeyForm();
+                  setShowAddSavedKey(true);
+                }
+              }}
               className="h-7 px-2.5 bg-white hover:bg-[#F5F7FA] text-[#006BB4] border border-[#D3DAE6] rounded-[4px] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
             >
               <WuiIcon type={showAddSavedKey ? 'cross' : 'plus'} size="xs" />
@@ -1016,6 +1113,24 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
 
           {showAddSavedKey && (
             <div className="p-3 bg-white border border-[#D3DAE6] rounded-[4px] space-y-3 text-[12px]">
+              {editingSavedKeyId && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E9EDF3]">
+                  <div className="text-[12px] font-semibold text-[#006BB4] flex items-center gap-1.5">
+                    <WuiIcon type="pencil" size="xs" />
+                    <span>Edit Profil API Key: {newSavedKey.name || editingSavedKeyId}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetSavedKeyForm();
+                      setShowAddSavedKey(false);
+                    }}
+                    className="text-[11px] text-[#535966] hover:text-[#1A1C21] hover:underline cursor-pointer"
+                  >
+                    Batal Edit
+                  </button>
+                </div>
+              )}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-[#1A1C21] font-medium mb-1">Nama Profil</label>
@@ -1036,8 +1151,8 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
                       setNewSavedKey({
                         ...newSavedKey,
                         provider: e.target.value,
-                        model: nextMeta.defaultModel,
-                        models: [],
+                        model: editingSavedKeyId ? newSavedKey.model : nextMeta.defaultModel,
+                        models: editingSavedKeyId ? newSavedKey.models : [],
                       });
                       setNewSavedModelsStatus(null);
                     }}
@@ -1051,13 +1166,19 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[#1A1C21] font-medium mb-1">API Key</label>
+                  <label className="block text-[#1A1C21] font-medium mb-1">
+                    {editingSavedKeyId ? 'API Key Baru (Opsional)' : 'API Key'}
+                  </label>
                   <div className="relative">
                     <input
                       type={showNewSavedKey ? 'text' : 'password'}
                       value={newSavedKey.api_key}
                       onChange={(e) => setNewSavedKey({ ...newSavedKey, api_key: e.target.value })}
-                      placeholder={getProviderMeta(newSavedKey.provider).keyLabel}
+                      placeholder={
+                        editingSavedKeyId
+                          ? 'Kosongkan untuk pakai key tersimpan'
+                          : getProviderMeta(newSavedKey.provider).keyLabel
+                      }
                       className="w-full pl-2.5 pr-8 py-1.5 border border-[#D3DAE6] rounded outline-none focus:border-[#006BB4] font-mono text-[12px]"
                     />
                     <button
@@ -1076,11 +1197,23 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
                       type="button"
                       disabled={loadingModelsKey === 'new_saved'}
                       onClick={async () => {
+                        if (editingSavedKeyId && !newSavedKey.api_key.trim()) {
+                          const existing = savedKeys.find((item) => item.id === editingSavedKeyId);
+                          if (existing && newSavedKey.base_url.trim() !== (existing.base_url || '').trim()) {
+                            const { nextEntry, extraAiFields } = buildUpdatedSavedEntry(existing);
+                            const nextSavedKeys = savedKeys.map((item) =>
+                              item.id === editingSavedKeyId ? nextEntry : item
+                            );
+                            const saved = await persistSavedKeys(nextSavedKeys, { extraAiFields });
+                            if (!saved) return;
+                          }
+                        }
                         const res = await fetchModelsFromServer({
                           keyTag: 'new_saved',
                           provider: newSavedKey.provider,
                           api_key: newSavedKey.api_key,
                           base_url: newSavedKey.base_url,
+                          saved_key_id: editingSavedKeyId ?? undefined,
                         });
                         setNewSavedModelsStatus(res.statusText);
                         if (res.ok) {
@@ -1131,7 +1264,9 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
               </div>
               {getProviderMeta(newSavedKey.provider).supportsBaseUrl && (
                 <div>
-                  <label className="block text-[#1A1C21] font-medium mb-1">Base URL Endpoint (Opsional)</label>
+                  <label className="block text-[#1A1C21] font-medium mb-1">
+                    Base API / URL Endpoint ({newSavedKey.provider === 'custom' ? 'Wajib untuk Custom Endpoint' : 'Opsional / Proxy'})
+                  </label>
                   <input
                     type="text"
                     value={newSavedKey.base_url}
@@ -1141,14 +1276,27 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
                   />
                 </div>
               )}
-              <div className="flex justify-end">
+              <div className="flex justify-end gap-2">
+                {editingSavedKeyId && (
+                  <button
+                    type="button"
+                    disabled={savingSavedKeys}
+                    onClick={() => {
+                      resetSavedKeyForm();
+                      setShowAddSavedKey(false);
+                    }}
+                    className="h-7 px-3 bg-white hover:bg-[#F5F7FA] text-[#535966] border border-[#D3DAE6] rounded-[4px] text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    Batal
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={savingSavedKeys}
-                  onClick={handleAddNewSavedKey}
+                  onClick={handleSaveSavedKeyForm}
                   className="h-7 px-3 bg-[#006BB4] hover:bg-[#00538C] text-white rounded-[4px] text-[11px] font-medium cursor-pointer disabled:opacity-50"
                 >
-                  {savingSavedKeys ? 'Menyimpan...' : 'Simpan ke Daftar'}
+                  {savingSavedKeys ? 'Menyimpan...' : editingSavedKeyId ? 'Simpan Perubahan' : 'Simpan ke Daftar'}
                 </button>
               </div>
             </div>
@@ -1181,10 +1329,25 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
                     const testingThis = Boolean(testThis?.loading);
                     const testResp = (testThis?.response || '').trim();
                     const isOkReply = /\bok\b/i.test(testResp);
+                    const isEditing = editingSavedKeyId === sk.id && showAddSavedKey;
                     return (
-                      <tr key={sk.id} className="border-b border-[#F0F2F5] last:border-b-0">
+                      <tr
+                        key={sk.id}
+                        onClick={() => openEditSavedKey(sk)}
+                        title="Klik baris untuk edit profil atau Base API"
+                        className={`border-b border-[#F0F2F5] last:border-b-0 cursor-pointer transition-colors ${
+                          isEditing ? 'bg-[#EBF5FB]/70' : 'hover:bg-[#FAFBFD]'
+                        }`}
+                      >
                         <td className="py-2 px-3 font-medium text-[#1A1C21]">
-                          <div>{sk.name}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span>{sk.name}</span>
+                            {isEditing && (
+                              <span className="text-[10px] font-mono px-1.5 py-0 rounded bg-[#006BB4] text-white">
+                                EDIT
+                              </span>
+                            )}
+                          </div>
                           {(isPrimaryActive || isFallbackActive) && (
                             <div className="text-[10px] font-mono text-[#017D73] mt-0.5">
                               {isPrimaryActive && isFallbackActive
@@ -1195,7 +1358,19 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
                             </div>
                           )}
                         </td>
-                        <td className="py-2 px-3 text-[#535966]">{getProviderMeta(sk.provider).shortLabel}</td>
+                        <td className="py-2 px-3 text-[#535966]">
+                          <div>{getProviderMeta(sk.provider).shortLabel}</div>
+                          {getProviderMeta(sk.provider).supportsBaseUrl && (
+                            <div
+                              className={`text-[10px] font-mono truncate max-w-[210px] mt-0.5 ${
+                                sk.base_url ? 'text-[#535966]' : 'text-[#B25E09]'
+                              }`}
+                              title={sk.base_url || 'Base URL belum diisi (klik untuk tambah)'}
+                            >
+                              {sk.base_url || 'Base URL belum diisi'}
+                            </div>
+                          )}
+                        </td>
                         <td className="py-2 px-3 font-mono text-[11px] text-[#535966]">
                           {sk.api_key_masked || (sk.api_key && !sk.api_key.includes('•') ? `${sk.api_key.slice(0, 4)}••••••••${sk.api_key.slice(-4)}` : sk.api_key) || '-'}
                         </td>
@@ -1206,6 +1381,7 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
                               <select
                                 value={sk.model || ''}
                                 disabled={savingSavedKeys}
+                                onClick={(e) => e.stopPropagation()}
                                 onChange={(e) => handleUpdateSavedKeyModel(sk, e.target.value)}
                                 aria-label={`Pilih model untuk ${sk.name}`}
                                 className="h-6 px-1.5 border border-[#D3DAE6] rounded-[4px] text-[11px] bg-white font-mono max-w-[230px]"
@@ -1240,8 +1416,21 @@ export function DynamicSettingsView({ userRole = 'viewer' }: DynamicSettingsView
                             </div>
                           )}
                         </td>
-                        <td className="py-2 px-3 text-right">
+                        <td className="py-2 px-3 text-right" onClick={(e) => e.stopPropagation()}>
                           <div className="inline-flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditSavedKey(sk)}
+                              title="Edit profil & Base API"
+                              aria-label={`Edit ${sk.name}`}
+                              className={`w-7 h-7 inline-flex items-center justify-center border rounded-[4px] transition-colors cursor-pointer ${
+                                isEditing
+                                  ? 'border-[#006BB4] bg-[#EBF5FB] text-[#006BB4]'
+                                  : 'border-[#D3DAE6] bg-white hover:bg-[#F5F7FA] text-[#535966]'
+                              }`}
+                            >
+                              <WuiIcon type="pencil" size="s" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleSwitchToSavedKey('primary', sk.id)}
