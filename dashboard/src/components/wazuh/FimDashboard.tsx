@@ -11,6 +11,42 @@ import { postCommand } from '@/lib/commands';
 
 const DEFAULT_PERIOD: PeriodValue = { preset: '7d', since: null, until: null };
 
+function verdictTextClass(verdict: string): string {
+  const v = verdict.trim().toUpperCase();
+  if (
+    v.includes('BENIGN') ||
+    v.includes('CLEAN') ||
+    v.includes('SAFE') ||
+    v.includes('FALSE_POSITIVE') ||
+    v.includes('NO_INDICATOR')
+  ) {
+    return 'text-[#017D73]';
+  }
+  if (
+    v.includes('SUSPICIOUS') ||
+    v.includes('REVIEW') ||
+    v.includes('UNVERIFIED') ||
+    v.includes('WARNING') ||
+    v.includes('MEDIUM')
+  ) {
+    return 'text-[#9E6400]';
+  }
+  if (
+    v.includes('MALICIOUS') ||
+    v.includes('THREAT') ||
+    v.includes('CRITICAL') ||
+    v.includes('HIGH') ||
+    v.includes('QUARANTINED') ||
+    v.includes('INFECTED')
+  ) {
+    return 'text-[#BD271E]';
+  }
+  if (v === 'INFO') {
+    return 'text-[#006BB4]';
+  }
+  return 'text-[#1A1C21]';
+}
+
 function formatFileSize(bytes: number | string | undefined): string {
   if (bytes === undefined || bytes === null || bytes === '' || bytes === '-') return '-';
   const n = typeof bytes === 'number' ? bytes : parseInt(String(bytes), 10);
@@ -555,7 +591,9 @@ export function FimDashboard() {
                 <div className="text-[11px] font-medium text-[#69707D]">Status Asesmen &amp; Reputasi</div>
                 <div className="flex items-center gap-2 pt-0.5">
                   {latestEvent?.verdict ? (
-                    <span className="font-semibold text-[#BD271E]">{latestEvent.verdict}</span>
+                    <span className={`font-semibold ${verdictTextClass(latestEvent.verdict)}`}>
+                      {latestEvent.verdict}
+                    </span>
                   ) : latestLevel >= 7 ? (
                     <WuiHealth tone="danger">High Risk Anomaly</WuiHealth>
                   ) : latestLevel >= 4 ? (

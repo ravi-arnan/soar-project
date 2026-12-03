@@ -41,6 +41,14 @@ function extractFilename(path?: string, hash?: string): string {
   return name && name.trim().length > 0 ? name : `artifact-${hash?.slice(0, 8) || 'file'}`;
 }
 
+function severityTextClass(severity: string): string {
+  const s = severity.toUpperCase();
+  if (s === 'CRITICAL' || s === 'HIGH') return 'text-[#BD271E]';
+  if (s === 'MEDIUM') return 'text-[#9E6400]';
+  if (s === 'INFO') return 'text-[#006BB4]';
+  return 'text-[#535966]';
+}
+
 /**
  * Generate analisis agentic terpadu per ancaman.
  * Menggunakan teks asli pipeline bila ada di e.ai, atau menghasilkan
@@ -677,12 +685,6 @@ export function ThreatIntelView({ onOpenAiSettings }: ThreatIntelViewProps) {
                 : analysis.verdict === 'SUSPICIOUS'
                   ? 'warning'
                   : 'success';
-            const severityTone: WuiTone =
-              severityLabel === 'CRITICAL' || severityLabel === 'HIGH'
-                ? 'danger'
-                : severityLabel === 'MEDIUM'
-                  ? 'warning'
-                  : 'default';
 
             return (
               <div
@@ -720,7 +722,9 @@ export function ThreatIntelView({ onOpenAiSettings }: ThreatIntelViewProps) {
                   </div>
 
                   <div className="flex items-center gap-2.5 shrink-0 pt-1.5 md:pt-0 border-t md:border-0 border-[#E9EDF3]">
-                    <WuiBadge tone={severityTone}>{severityLabel}</WuiBadge>
+                    <span className={`text-[11px] font-semibold uppercase tracking-wide ${severityTextClass(severityLabel)}`}>
+                      {severityLabel}
+                    </span>
                     <span className="text-[11px] font-mono tabular-nums text-[#535966]">
                       {formatWazuhTime(event.ts)}
                     </span>
@@ -965,12 +969,6 @@ export function ThreatIntelView({ onOpenAiSettings }: ThreatIntelViewProps) {
                     : inv.verdict === 'SUSPICIOUS' || inv.verdict === 'NEEDS_REVIEW'
                       ? 'warning'
                       : 'success';
-                const sTone: WuiTone =
-                  inv.severity === 'CRITICAL' || inv.severity === 'HIGH'
-                    ? 'danger'
-                    : inv.severity === 'MEDIUM'
-                      ? 'warning'
-                      : 'default';
 
                 return (
                   <div
@@ -1006,7 +1004,9 @@ export function ThreatIntelView({ onOpenAiSettings }: ThreatIntelViewProps) {
                       </div>
 
                       <div className="flex items-center gap-2.5 shrink-0 pt-1.5 md:pt-0 border-t md:border-0 border-[#E9EDF3]">
-                        <WuiBadge tone={sTone}>{inv.severity}</WuiBadge>
+                        <span className={`text-[11px] font-semibold uppercase tracking-wide ${severityTextClass(inv.severity)}`}>
+                          {inv.severity}
+                        </span>
                         <span className="text-[11px] font-mono tabular-nums text-[#535966]">
                           {formatWazuhTime(inv.ts)}
                         </span>
