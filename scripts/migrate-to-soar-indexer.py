@@ -39,6 +39,14 @@ def _load_fleet_helpers():
     return mod
 
 
+def _build_ssl_context(ca_file=None, insecure=False):
+    if insecure:
+        return ssl._create_unverified_context()
+    if ca_file:
+        return ssl.create_default_context(cafile=ca_file)
+    return ssl.create_default_context()
+
+
 def _basic_header(user, password):
     if not password:
         return {}
@@ -46,7 +54,7 @@ def _basic_header(user, password):
     return {"Authorization": f"Basic {tok}"}
 
 
-def bulk_push(target_url, user, password, items, dry_run=False):
+def bulk_push(target_url, user, password, items, dry_run=False, ssl_ctx=None):
     """Kirim batch [(index_name, doc_id, doc_dict)] ke endpoint POST /_bulk."""
     if not items or dry_run:
         return len(items), 0
@@ -56,7 +64,7 @@ def bulk_push(target_url, user, password, items, dry_run=False):
         lines.append(json.dumps(doc))
     payload = ("\n".join(lines) + "\n").encode("utf-8")
     headers = {"Content-Type": "application/x-ndjson", **_basic_header(user, password)}
-    ctx = ssl._create_unverified_context()
+    ctx = ssl_ctx or _build_ssl_context()
     req = urllib.request.Request(
         f"{target_url.rstrip('/')}/_bulk",
         data=payload,
@@ -76,7 +84,15 @@ def bulk_push(target_url, user, password, items, dry_run=False):
     return ok_cnt, err_cnt
 
 
-def migrate_from_events_db(db_path, target_url, user, password, batch_size=500, dry_run=False):
+def migrate_from_events_db(
+    db_path,
+    target_url,
+    user,
+    password,
+    batch_size=500,
+    dry_run=False,
+    ssl_ctx=None,
+):
     batch_size = max(1, min(int(batch_size or 500), 5000))
     fm = _load_fleet_helpers()
     if not os.path.isfile(db_path):
@@ -95,12 +111,12 @@ def migrate_from_events_db(db_path, target_url, user, password, batch_size=500, 
             idx_name = f"wazuh-alerts-4.x-{day}"
             batch.append((idx_name, ev["id"], doc))
             if len(batch) >= batch_size:
-                ok_n, err_n = bulk_push(target_url, user, password, batch, dry_run=dry_run)
+                ok_n, err_n = bulk_push(target_url, user, password, batch, dry_run=dry_run, ssl_ctx=ssl_ctx)
                 migrated += ok_n
                 errors += err_n
                 batch.clear()
     if batch:
-        ok_n, err_n = bulk_push(target_url, user, password, batch, dry_run=dry_run)
+        ok_n, err_n = bulk_push(target_url, user, password, batch, dry_run=dry_run, ssl_ctx=ssl_ctx)
         migrated += ok_n
         errors += err_n
     return migrated, errors
@@ -117,9 +133,11 @@ def migrate_from_opensearch(
     index_pattern="wazuh-alerts-*",
     batch_size=500,
     dry_run=False,
+    src_ssl_ctx=None,
+    dst_ssl_ctx=None,
 ):
     batch_size = max(1, min(int(batch_size or 500), 5000))
-    ctx = ssl._create_unverified_context()
+    ctx = src_ssl_ctx or _build_ssl_context()
     headers = {"Content-Type": "application/json", **_basic_header(src_user, src_pass)}
     migrated = 0
     errors = 0
@@ -151,7 +169,7 @@ def migrate_from_opensearch(
             src_doc = h.get("_source") or {}
             if doc_id:
                 batch.append((idx_name, doc_id, src_doc))
-        ok_n, err_n = bulk_push(target_url, dst_user, dst_pass, batch, dry_run=dry_run)
+        ok_n, err_n = bulk_push(target_url, dst_user, dst_pass, batch, dry_run=dry_run, ssl_ctx=dst_ssl_ctx)
         migrated += ok_n
         errors += err_n
         last_sort = hits[-1].get("sort")
@@ -174,11 +192,14 @@ def main():
     parser.add_argument("--dst-pass", default=os.environ.get("SOAR_INDEXER_PASS", os.environ.get("WAZUH_INDEXER_PASS", "")))
     parser.add_argument("--batch-size", type=int, default=500)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--ca-file", default="", help="Path sertifikat CA kustom untuk HTTPS self-signed")
+    parser.add_argument("--insecure", action="store_true", help="Nonaktifkan verifikasi TLS secara eksplisit (tidak disarankan untuk produksi)")
     args = parser.parse_args()
 
     if not args.from_events_db and not args.from_opensearch:
         parser.error("Isi minimal salah satu --from-events-db atau --from-opensearch")
 
+    ssl_ctx = _build_ssl_context(ca_file=args.ca_file or None, insecure=args.insecure)
     total_ok = 0
     total_err = 0
     if args.from_events_db:
@@ -189,6 +210,7 @@ def main():
             args.dst_pass,
             batch_size=args.batch_size,
             dry_run=args.dry_run,
+            ssl_ctx=ssl_ctx,
         )
         print(f"[events.db] migrated={ok_n} errors={err_n} dry_run={args.dry_run}")
         total_ok += ok_n
@@ -205,6 +227,8 @@ def main():
             since=args.since,
             batch_size=args.batch_size,
             dry_run=args.dry_run,
+            src_ssl_ctx=ssl_ctx,
+            dst_ssl_ctx=ssl_ctx,
         )
         print(f"[opensearch] migrated={ok_n} errors={err_n} dry_run={args.dry_run}")
         total_ok += ok_n

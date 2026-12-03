@@ -1077,6 +1077,55 @@ class WazuhCutoverTahap3Tests(_ApiTestCase):
         )
         self.assertEqual(doc["rule"]["mitre"]["id"], [])
 
+    def test_mirrored_stats_dedup_prevents_double_counting(self):
+        orig_url = fleet_monitor.INDEXER_URL
+        orig_pass = fleet_monitor.INDEXER_PASS
+        tok = fleet_monitor.FLEET_COMMAND_TOKEN
+        now_iso = datetime.now(fleet_monitor.WITA).isoformat()
+        self.request(
+            "POST",
+            "/webhook-log",
+            {
+                "agent": "pc-kasir",
+                "agent_id": "004",
+                "path": r"C:\Temp\drop.exe",
+                "hash": "a" * 64,
+                "severity": "CRITICAL",
+                "rule_id": "100004",
+                "rule_level": 12,
+                "ts": now_iso,
+            },
+            tok,
+        )
+        try:
+            fleet_monitor.INDEXER_PASS = "dummy"
+            mirrored_hit = {
+                "_id": "m1",
+                "_source": {
+                    "@timestamp": now_iso,
+                    "rule": {"id": "100004", "level": 12, "description": "mirror"},
+                    "agent": {"id": "004", "name": "pc-kasir"},
+                    "syscheck": {"path": r"C:\Temp\drop.exe", "sha256_after": "a" * 64},
+                },
+            }
+            fake_stats = {
+                "severity": {"CRITICAL": 1, "HIGH": 0, "MEDIUM": 0, "UNVERIFIED": 0, "INFO": 0},
+                "daily": [{"date": now_iso[:10], "count": 1}],
+                "top_agents": [{"key": "pc-kasir", "count": 1}],
+                "top_paths": [{"key": r"C:\Temp\drop.exe", "count": 1}],
+            }
+            with unittest.mock.patch.object(
+                fleet_monitor, "_indexer_stats", return_value=(fake_stats, True)
+            ), unittest.mock.patch.object(
+                fleet_monitor, "_indexer_search_full", return_value=([mirrored_hit], True, 1)
+            ):
+                hist = fleet_monitor.build_event_history(source="all", dedup=True)
+            self.assertEqual(hist["total"], 1)
+            self.assertEqual(hist["stats"]["severity"]["CRITICAL"], 1)
+        finally:
+            fleet_monitor.INDEXER_URL = orig_url
+            fleet_monitor.INDEXER_PASS = orig_pass
+
     def test_mitre_hits_endpoint_auth_and_sqlite_fallback(self):
         tok = fleet_monitor.FLEET_COMMAND_TOKEN
         st_unauth, _, _ = self.request("GET", "/api/mitre/hits")

@@ -969,6 +969,12 @@ def _event_store_init():
                 "CREATE INDEX IF NOT EXISTS idx_events_source_sev ON events(source, severity)"
             )
             conn.execute(
+                """CREATE TABLE IF NOT EXISTS indexer_sync_pending (
+                    event_id TEXT PRIMARY KEY,
+                    enqueued_at TEXT NOT NULL
+                )"""
+            )
+            conn.execute(
                 """CREATE TABLE IF NOT EXISTS api_keys (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -4058,6 +4064,21 @@ def _wazuh_enabled():
     return raw not in ("0", "false", "no", "off")
 
 
+def _is_loopback_http(url):
+    try:
+        parsed = urllib.parse.urlparse(url or "")
+        return parsed.scheme == "http" and (parsed.hostname or "") in ("127.0.0.1", "localhost", "::1")
+    except Exception:
+        return False
+
+
+def _indexer_auth_headers():
+    if not INDEXER_PASS:
+        return {}
+    auth = base64.b64encode(f"{INDEXER_USER}:{INDEXER_PASS}".encode()).decode()
+    return {"Authorization": f"Basic {auth}"}
+
+
 def _soar_indexer_sync_enabled():
     mode = os.environ.get("SOAR_INDEXER_SYNC", "auto").strip().lower()
     if mode in ("1", "true", "yes", "on"):
@@ -4068,7 +4089,7 @@ def _soar_indexer_sync_enabled():
 
 
 def _indexer_enabled():
-    return bool(INDEXER_PASS)
+    return bool(INDEXER_PASS) or ((not _wazuh_enabled()) and _is_loopback_http(INDEXER_URL))
 
 
 def _to_indexer_time(value):
@@ -4204,13 +4225,12 @@ def _indexer_stats_body(since, until, agent_id=None, q=None):
 
 
 def _indexer_post(body):
-    auth = base64.b64encode(f"{INDEXER_USER}:{INDEXER_PASS}".encode()).decode()
     req = urllib.request.Request(
         f"{INDEXER_URL}/{INDEXER_INDEX}/_search",
         data=json.dumps(body).encode(),
         method="POST",
         headers={
-            "Authorization": f"Basic {auth}",
+            **_indexer_auth_headers(),
             "Content-Type": "application/json",
         },
     )
@@ -4456,11 +4476,62 @@ _INDEXER_WORKER_STARTED = False
 _INDEXER_WORKER_LOCK = threading.Lock()
 
 
+def _mark_pending_sync(event_id):
+    if not event_id:
+        return
+    try:
+        with closing(_db()) as conn, conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO indexer_sync_pending (event_id, enqueued_at) VALUES (?, ?)",
+                (str(event_id), datetime.now(timezone.utc).isoformat()),
+            )
+    except Exception:
+        pass
+
+
+def _clear_pending_sync(event_id):
+    if not event_id:
+        return
+    try:
+        with closing(_db()) as conn, conn:
+            conn.execute("DELETE FROM indexer_sync_pending WHERE event_id = ?", (str(event_id),))
+    except Exception:
+        pass
+
+
+def _replay_pending_sync(limit=50):
+    try:
+        with closing(_db()) as conn:
+            rows = conn.execute(
+                """SELECT e.* FROM events e
+                   INNER JOIN indexer_sync_pending p ON p.event_id = e.id
+                   ORDER BY p.enqueued_at ASC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        for r in rows:
+            ev = dict(r)
+            if _indexer_push_event(ev):
+                _clear_pending_sync(ev.get("id"))
+            else:
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def _indexer_push_worker():
+    backoff = 1
     while True:
         ev = _INDEXER_PUSH_QUEUE.get()
         try:
-            _indexer_push_event(ev)
+            ok = _indexer_push_event(ev)
+            if ok:
+                _clear_pending_sync(ev.get("id"))
+                backoff = 1
+                _replay_pending_sync(limit=50)
+            else:
+                time.sleep(backoff)
+                backoff = min(backoff * 2, 30)
         except Exception as e:
             print(f"indexer worker error: {e}", flush=True)
         finally:
@@ -4468,7 +4539,8 @@ def _indexer_push_worker():
 
 
 def _enqueue_indexer_push(ev):
-    """Masukkan event ke antrean bounded agar burst tidak memicu ledakan thread."""
+    """Masukkan event ke antrean bounded + simpan ID pending di SQLite untuk replay tahan gangguan."""
+    _mark_pending_sync(ev.get("id"))
     global _INDEXER_WORKER_STARTED
     with _INDEXER_WORKER_LOCK:
         if not _INDEXER_WORKER_STARTED:
@@ -4477,7 +4549,7 @@ def _enqueue_indexer_push(ev):
     try:
         _INDEXER_PUSH_QUEUE.put_nowait(ev)
     except queue.Full:
-        print("indexer push queue penuh, drop 1 event sinkronisasi", flush=True)
+        print("indexer push queue penuh, ID tetap tersimpan di indexer_sync_pending", flush=True)
 
 
 def _indexer_push_event(ev):
@@ -4488,13 +4560,12 @@ def _indexer_push_event(ev):
     day = str(doc["@timestamp"])[:10].replace("-", ".") or datetime.now(timezone.utc).strftime("%Y.%m.%d")
     doc_id = urllib.parse.quote(str(ev.get("id") or uuid.uuid4().hex), safe="-_")
     idx_name = f"wazuh-alerts-4.x-{day}"
-    auth = base64.b64encode(f"{INDEXER_USER}:{INDEXER_PASS}".encode()).decode()
     req = urllib.request.Request(
         f"{INDEXER_URL}/{idx_name}/_doc/{doc_id}",
         data=json.dumps(doc).encode(),
         method="PUT",
         headers={
-            "Authorization": f"Basic {auth}",
+            **_indexer_auth_headers(),
             "Content-Type": "application/json",
         },
     )
@@ -4524,11 +4595,10 @@ def build_mitre_hits(since=None, until=None, agent_id=None, limit=50):
         if agent_id:
             qs_params["agent_id"] = agent_id
         q_str = urllib.parse.urlencode(qs_params)
-        auth = base64.b64encode(f"{INDEXER_USER}:{INDEXER_PASS}".encode()).decode()
         req = urllib.request.Request(
             f"{INDEXER_URL}/api/mitre/hits?{q_str}",
             method="GET",
-            headers={"Authorization": f"Basic {auth}"},
+            headers=_indexer_auth_headers(),
         )
         try:
             with urllib.request.urlopen(req, timeout=5, context=_INSECURE) as r:
@@ -4539,28 +4609,50 @@ def build_mitre_hits(since=None, until=None, agent_id=None, limit=50):
         except Exception:
             pass
 
-    rows = _event_store_query(since, until, None, agent_id, None, limit=HISTORY_MAX_LIMIT)
+    where = ["source = 'soar'"]
+    params = []
+    if since:
+        where.append("ts >= ?")
+        params.append(_to_utc_iso(since))
+    if until:
+        where.append("ts <= ?")
+        params.append(_to_utc_iso(until))
+    if agent_id:
+        where.append("agent_id = ?")
+        params.append(str(agent_id))
+    sql = "SELECT * FROM events WHERE " + " AND ".join(where) + " ORDER BY ts DESC"
+
     counts = {}
     max_level = {}
     last_seen = {}
     rule_ids = {}
     total_events = 0
-    for ev in rows:
-        doc = _event_to_indexer_doc(ev)
-        tids = doc["rule"]["mitre"]["id"]
-        if not tids:
-            continue
-        total_events += 1
-        lvl = int(doc["rule"]["level"] or 0)
-        rid = str(ev.get("rule_id") or "")
-        ts_val = str(ev.get("ts") or "")
-        for tid in tids:
-            counts[tid] = counts.get(tid, 0) + 1
-            max_level[tid] = max(max_level.get(tid, 0), lvl)
-            if tid not in last_seen or ts_val > last_seen[tid]:
-                last_seen[tid] = ts_val
-            if rid:
-                rule_ids.setdefault(tid, set()).add(rid)
+    try:
+        with closing(_db()) as conn:
+            cur = conn.execute(sql, params)
+            while True:
+                batch = cur.fetchmany(2000)
+                if not batch:
+                    break
+                for row in batch:
+                    ev = dict(row)
+                    doc = _event_to_indexer_doc(ev)
+                    tids = doc["rule"]["mitre"]["id"]
+                    if not tids:
+                        continue
+                    total_events += 1
+                    lvl = int(doc["rule"]["level"] or 0)
+                    rid = str(ev.get("rule_id") or "")
+                    ts_val = str(ev.get("ts") or "")
+                    for tid in tids:
+                        counts[tid] = counts.get(tid, 0) + 1
+                        max_level[tid] = max(max_level.get(tid, 0), lvl)
+                        if tid not in last_seen or ts_val > last_seen[tid]:
+                            last_seen[tid] = ts_val
+                        if rid:
+                            rule_ids.setdefault(tid, set()).add(rid)
+    except Exception as e:
+        print(f"mitre fallback query error: {e}", flush=True)
 
     techniques = [
         {
@@ -4580,15 +4672,10 @@ def build_mitre_hits(since=None, until=None, agent_id=None, limit=50):
     }
 
 
-def _merge_history(soar_rows, wazuh_rows, dedup=True):
-    """Gabung event SOAR + alert Wazuh, buang Wazuh yang sudah ter-enrich SOAR.
-
-    Dedup path hanya untuk event dalam jarak 1 jam dari event SOAR. Sebelumnya
-    satu event SOAR menghapus semua alert Wazuh dengan path sama sepanjang 90
-    hari, sehingga riwayat FIM hilang.
-    """
+def _partition_wazuh_dedup(soar_rows, wazuh_rows, dedup=True):
+    """Pisahkan alert Wazuh menjadi (kept, mirrored_excluded) terhadap event SOAR."""
     if not dedup:
-        return list(soar_rows) + list(wazuh_rows)
+        return list(wazuh_rows), []
     soar_ids = {str(e["id"]) for e in soar_rows if e.get("id")}
     hashes = set()
     path_times = {}
@@ -4602,19 +4689,63 @@ def _merge_history(soar_rows, wazuh_rows, dedup=True):
             if t is not None:
                 path_times.setdefault((aid, p), []).append(t)
     kept = []
+    mirrored = []
     for e in wazuh_rows:
         if e.get("id") and str(e["id"]) in soar_ids:
+            mirrored.append(e)
             continue
         if e.get("hash") and (e.get("agent_id"), str(e["hash"]).lower()) in hashes:
+            mirrored.append(e)
             continue
         p = e.get("path")
         if p and p not in ("", "-"):
             t = _ts_epoch(e.get("ts"))
             near = path_times.get((e.get("agent_id"), p), [])
             if t is not None and any(abs(t - s) <= 3600 for s in near):
+                mirrored.append(e)
                 continue
         kept.append(e)
+    return kept, mirrored
+
+
+def _merge_history(soar_rows, wazuh_rows, dedup=True):
+    """Gabung event SOAR + alert Wazuh, buang Wazuh yang sudah ter-enrich SOAR."""
+    kept, _ = _partition_wazuh_dedup(soar_rows, wazuh_rows, dedup=dedup)
     return list(soar_rows) + kept
+
+
+def _subtract_stats(base_stats, dup_stats):
+    """Kurangi hitungan statistik duplikat hasil mirror dari agregat gabungan."""
+    if not dup_stats:
+        return base_stats
+    severity = {
+        k: max(0, int(base_stats.get("severity", {}).get(k, 0)) - int(dup_stats.get("severity", {}).get(k, 0)))
+        for k in ("CRITICAL", "HIGH", "MEDIUM", "UNVERIFIED", "INFO")
+    }
+    dup_daily = {d["date"]: int(d["count"]) for d in dup_stats.get("daily") or []}
+    daily = []
+    for d in base_stats.get("daily") or []:
+        rem = max(0, int(d["count"]) - dup_daily.get(d["date"], 0))
+        if rem > 0:
+            daily.append({"date": d["date"], "count": rem})
+    dup_agents = {a["key"]: int(a["count"]) for a in dup_stats.get("top_agents") or []}
+    top_agents = []
+    for a in base_stats.get("top_agents") or []:
+        rem = max(0, int(a["count"]) - dup_agents.get(a["key"], 0))
+        if rem > 0:
+            top_agents.append({"key": a["key"], "count": rem})
+    dup_paths = {p["key"]: int(p["count"]) for p in dup_stats.get("top_paths") or []}
+    top_paths = []
+    for p in base_stats.get("top_paths") or []:
+        rem = max(0, int(p["count"]) - dup_paths.get(p["key"], 0))
+        if rem > 0:
+            top_paths.append({"key": p["key"], "count": rem})
+    return {
+        "severity": severity,
+        "daily": daily,
+        "top_agents": top_agents,
+        "top_paths": top_paths,
+    }
 
 
 def _merge_stats(*stats_items):
@@ -4778,11 +4909,16 @@ def build_event_history(
             )
             wazuh_stats = _history_stats([_indexer_map(h) for h in fallback_hits])
 
-    merged_all = _merge_history(soar_rows, wazuh_rows, dedup)
+    kept_wazuh, mirrored_wazuh = _partition_wazuh_dedup(soar_rows, wazuh_rows, dedup)
+    merged_all = list(soar_rows) + kept_wazuh
     merged_all.sort(key=lambda e: e.get("ts") or "", reverse=True)
 
-    # Stats gabungan: SOAR dihitung dari baris, Wazuh dari agregasi indexer.
-    stats = _merge_stats(soar_stats, wazuh_stats)
+    # Stats gabungan: hindari double-count event mirror antara SQLite SOAR dan indexer.
+    if dedup and not severity and (indexer_matched is None or indexer_matched <= len(wazuh_rows)):
+        stats = _history_stats(merged_all)
+    else:
+        combined = _merge_stats(soar_stats, wazuh_stats)
+        stats = _subtract_stats(combined, _history_stats(mirrored_wazuh)) if (dedup and mirrored_wazuh) else combined
 
     # Filter keparahan juga diterapkan ke daftar SOAR (pagination + total).
     if severity:

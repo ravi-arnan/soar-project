@@ -1,7 +1,7 @@
 //! Engine penyimpanan dan query OpenSearch-compatible berbasis SQLite WAL + FTS5.
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::{params, types::Value as SqlValue, Connection, OpenFlags};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,6 +22,37 @@ pub struct SearchOutcome {
     pub aggregations: Map<String, Value>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkActionKind {
+    Index,
+    Create,
+}
+
+#[derive(Debug, Clone)]
+pub struct BulkOp {
+    pub action: BulkActionKind,
+    pub doc: IngestDoc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteResultKind {
+    Created,
+    Updated,
+    Conflict,
+}
+
+pub const MAX_RETENTION_DAYS: u64 = 36_500;
+
+pub fn validate_retention_days(days: u64) -> Result<()> {
+    if days > MAX_RETENTION_DAYS {
+        anyhow::bail!(
+            "retention_days {} melebihi batas maksimum {} hari",
+            days,
+            MAX_RETENTION_DAYS
+        );
+    }
+    Ok(())
+}
 #[derive(Debug, Clone)]
 pub struct IngestDoc {
     pub id: String,
@@ -77,25 +108,37 @@ impl AlertStore {
         })
     }
 
-    pub fn index_doc(&self, doc: IngestDoc) -> Result<String> {
+    pub fn index_doc(&self, doc: IngestDoc) -> Result<(WriteResultKind, String)> {
         let norm = normalize_doc(doc);
         let doc_id = norm.doc_id.clone();
         let conn = self.conn.lock().unwrap();
-        upsert_normalized(&conn, &norm)?;
-        Ok(doc_id)
+        let kind = upsert_normalized(&conn, &norm)?;
+        Ok((kind, doc_id))
     }
 
-    pub fn bulk_index(&self, docs: Vec<IngestDoc>) -> Result<Vec<std::result::Result<(String, String), String>>> {
+    pub fn bulk_index(
+        &self,
+        ops: Vec<BulkOp>,
+    ) -> Result<Vec<(BulkActionKind, std::result::Result<(WriteResultKind, String, String), (u16, String)>)>> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let mut results = Vec::with_capacity(docs.len());
-        for doc in docs {
-            let index_name = doc.index_name.clone();
-            let norm = normalize_doc(doc);
+        let mut results = Vec::with_capacity(ops.len());
+        for op in ops {
+            let index_name = op.doc.index_name.clone();
+            let norm = normalize_doc(op.doc);
             let doc_id = norm.doc_id.clone();
-            match upsert_normalized(&tx, &norm) {
-                Ok(()) => results.push(Ok((index_name, doc_id))),
-                Err(e) => results.push(Err(e.to_string())),
+            let outcome = match op.action {
+                BulkActionKind::Index => upsert_normalized(&tx, &norm),
+                BulkActionKind::Create => create_normalized(&tx, &norm),
+            };
+            match outcome {
+                Ok(WriteResultKind::Conflict) => results.push((
+                    op.action,
+                    Err((409, format!("document [{}/{}] sudah ada", index_name, doc_id))),
+                )),
+                Ok(kind) => results.push((op.action, Ok((kind, index_name, doc_id)))),
+                Err(e) if tx.is_autocommit() => return Err(e),
+                Err(e) => results.push((op.action, Err((400, e.to_string())))),
             }
         }
         tx.commit()?;
@@ -106,7 +149,14 @@ impl AlertStore {
         if retention_days == 0 {
             return Ok(0);
         }
-        let cutoff_ms = (Utc::now() - Duration::days(retention_days as i64)).timestamp_millis();
+        validate_retention_days(retention_days)?;
+        let days_i64 = i64::try_from(retention_days)?;
+        let delta = Duration::try_days(days_i64)
+            .ok_or_else(|| anyhow::anyhow!("retention_days di luar rentang kalender"))?;
+        let cutoff = Utc::now()
+            .checked_sub_signed(delta)
+            .ok_or_else(|| anyhow::anyhow!("cutoff retention overflow"))?;
+        let cutoff_ms = cutoff.timestamp_millis();
         let conn = self.conn.lock().unwrap();
         let deleted = conn.execute("DELETE FROM alerts WHERE ts_epoch_ms < ?1", [cutoff_ms])?;
         Ok(deleted)
@@ -141,8 +191,7 @@ impl AlertStore {
         let mut params: Vec<SqlValue> = Vec::new();
 
         if let Some(pat) = index_pattern {
-            let likes = index_pattern_likes(pat);
-            if !likes.is_empty() {
+            if let Some(likes) = index_pattern_likes(pat)? {
                 let mut or_parts = Vec::with_capacity(likes.len());
                 for like_pat in likes {
                     let idx = push_param(&mut params, SqlValue::Text(like_pat));
@@ -223,17 +272,17 @@ impl AlertStore {
         let mut clauses = Vec::new();
         let mut params: Vec<SqlValue> = Vec::new();
 
-        if let Some(s) = since {
-            if let Some(ms) = parse_opensearch_time(s, now, false) {
-                let p = push_param(&mut params, SqlValue::Integer(ms));
-                clauses.push(format!("ts_epoch_ms >= ?{}", p));
-            }
+        if let Some(s) = since.map(str::trim).filter(|s| !s.is_empty()) {
+            let ms = parse_opensearch_time(s, now, false)
+                .ok_or_else(|| anyhow::anyhow!("parameter since tidak valid: {}", s))?;
+            let p = push_param(&mut params, SqlValue::Integer(ms));
+            clauses.push(format!("ts_epoch_ms >= ?{}", p));
         }
-        if let Some(u) = until {
-            if let Some(ms) = parse_opensearch_time(u, now, true) {
-                let p = push_param(&mut params, SqlValue::Integer(ms));
-                clauses.push(format!("ts_epoch_ms <= ?{}", p));
-            }
+        if let Some(u) = until.map(str::trim).filter(|u| !u.is_empty()) {
+            let ms = parse_opensearch_time(u, now, true)
+                .ok_or_else(|| anyhow::anyhow!("parameter until tidak valid: {}", u))?;
+            let p = push_param(&mut params, SqlValue::Integer(ms));
+            clauses.push(format!("ts_epoch_ms <= ?{}", p));
         }
         if let Some(aid) = agent_id.filter(|s| !s.trim().is_empty()) {
             let p = push_param(&mut params, SqlValue::Text(aid.trim().to_string()));
@@ -333,7 +382,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
 
         CREATE TABLE IF NOT EXISTS alerts (
             rowid INTEGER PRIMARY KEY AUTOINCREMENT,
-            doc_id TEXT NOT NULL UNIQUE,
+            doc_id TEXT NOT NULL,
             index_name TEXT NOT NULL,
             ts_epoch_ms INTEGER NOT NULL,
             ts_iso TEXT NOT NULL,
@@ -348,7 +397,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             url TEXT NOT NULL,
             mitre_ids_json TEXT NOT NULL,
             searchable_text TEXT NOT NULL,
-            source_json TEXT NOT NULL
+            source_json TEXT NOT NULL,
+            UNIQUE(index_name, doc_id)
         );
 
         CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(ts_epoch_ms DESC);
@@ -379,15 +429,26 @@ fn init_schema(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn upsert_normalized(conn: &Connection, n: &NormalizedAlert) -> Result<()> {
+fn doc_exists(conn: &Connection, index_name: &str, doc_id: &str) -> Result<bool> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM alerts WHERE index_name = ?1 AND doc_id = ?2 LIMIT 1",
+            params![index_name, doc_id],
+            |r| r.get(0),
+        )
+        .ok();
+    Ok(found.is_some())
+}
+
+fn upsert_normalized(conn: &Connection, n: &NormalizedAlert) -> Result<WriteResultKind> {
+    let existed = doc_exists(conn, &n.index_name, &n.doc_id)?;
     conn.execute(
         "INSERT INTO alerts (
             doc_id, index_name, ts_epoch_ms, ts_iso, agent_id, agent_name,
             rule_id, rule_level, rule_desc, syscheck_path, data_path,
             sha256, url, mitre_ids_json, searchable_text, source_json
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-        ON CONFLICT(doc_id) DO UPDATE SET
-            index_name = excluded.index_name,
+        ON CONFLICT(index_name, doc_id) DO UPDATE SET
             ts_epoch_ms = excluded.ts_epoch_ms,
             ts_iso = excluded.ts_iso,
             agent_id = excluded.agent_id,
@@ -421,7 +482,44 @@ fn upsert_normalized(conn: &Connection, n: &NormalizedAlert) -> Result<()> {
             n.source_json,
         ],
     )?;
-    Ok(())
+    Ok(if existed {
+        WriteResultKind::Updated
+    } else {
+        WriteResultKind::Created
+    })
+}
+
+fn create_normalized(conn: &Connection, n: &NormalizedAlert) -> Result<WriteResultKind> {
+    let inserted = conn.execute(
+        "INSERT OR IGNORE INTO alerts (
+            doc_id, index_name, ts_epoch_ms, ts_iso, agent_id, agent_name,
+            rule_id, rule_level, rule_desc, syscheck_path, data_path,
+            sha256, url, mitre_ids_json, searchable_text, source_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        params![
+            n.doc_id,
+            n.index_name,
+            n.ts_epoch_ms,
+            n.ts_iso,
+            n.agent_id,
+            n.agent_name,
+            n.rule_id,
+            n.rule_level,
+            n.rule_desc,
+            n.syscheck_path,
+            n.data_path,
+            n.sha256,
+            n.url,
+            n.mitre_ids_json,
+            n.searchable_text,
+            n.source_json,
+        ],
+    )?;
+    Ok(if inserted == 0 {
+        WriteResultKind::Conflict
+    } else {
+        WriteResultKind::Created
+    })
 }
 
 fn normalize_doc(doc: IngestDoc) -> NormalizedAlert {
@@ -583,9 +681,10 @@ pub fn extract_mitre_ids(doc: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let mut push_id = |raw: &str| {
         let trimmed = raw.trim().to_ascii_uppercase();
-        if trimmed.starts_with('T')
-            && trimmed.len() >= 5
-            && trimmed[1..5].bytes().all(|b| b.is_ascii_digit())
+        let b = trimmed.as_bytes();
+        if b.len() >= 5
+            && b[0] == b'T'
+            && b[1..5].iter().all(u8::is_ascii_digit)
             && seen.insert(trimmed.clone())
         {
             out.push(trimmed);
@@ -625,12 +724,19 @@ fn push_param(params: &mut Vec<SqlValue>, val: SqlValue) -> usize {
     params.len()
 }
 
-fn index_pattern_likes(pat: &str) -> Vec<String> {
+fn index_pattern_likes(pat: &str) -> Result<Option<Vec<String>>> {
+    let trimmed = pat.trim();
+    if trimmed.is_empty() || trimmed == "*" || trimmed == "_all" {
+        return Ok(None);
+    }
     let mut out = Vec::new();
-    for raw in pat.split(',') {
+    for raw in trimmed.split(',') {
         let p = raw.trim();
-        if p.is_empty() || p == "*" || p == "_all" {
-            return Vec::new();
+        if p.is_empty() {
+            anyhow::bail!("selector index kosong dalam daftar index: {}", pat);
+        }
+        if p == "*" || p == "_all" {
+            return Ok(None);
         }
         let escaped = p
             .replace('\\', "\\\\")
@@ -640,7 +746,7 @@ fn index_pattern_likes(pat: &str) -> Vec<String> {
             .replace('?', "_");
         out.push(escaped);
     }
-    out
+    Ok(Some(out))
 }
 
 fn extract_sort_direction(body: &Value) -> &'static str {
@@ -677,16 +783,38 @@ fn extract_source_filter(body: &Value) -> Option<Vec<String>> {
     }
 }
 
-fn project_source(src: &Value, fields: &[String]) -> Value {
-    let Some(obj) = src.as_object() else {
-        return src.clone();
+fn project_nested_path(src: &Value, dst: &mut Map<String, Value>, parts: &[&str]) {
+    let Some((head, tail)) = parts.split_first() else {
+        return;
     };
+    let Some(src_obj) = src.as_object() else {
+        return;
+    };
+    let Some(src_val) = src_obj.get(*head) else {
+        return;
+    };
+    if tail.is_empty() {
+        dst.insert((*head).to_string(), src_val.clone());
+        return;
+    }
+    if src_val.is_object() {
+        let entry = dst
+            .entry((*head).to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(child_dst) = entry.as_object_mut() {
+            project_nested_path(src_val, child_dst, tail);
+        }
+    }
+}
+
+fn project_source(src: &Value, fields: &[String]) -> Value {
+    if !src.is_object() {
+        return src.clone();
+    }
     let mut out = Map::new();
     for f in fields {
-        let top = f.split('.').next().unwrap_or(f.as_str());
-        if let Some(val) = obj.get(top) {
-            out.insert(top.to_string(), val.clone());
-        }
+        let parts: Vec<&str> = f.split('.').filter(|s| !s.is_empty()).collect();
+        project_nested_path(src, &mut out, &parts);
     }
     Value::Object(out)
 }
@@ -694,7 +822,7 @@ fn project_source(src: &Value, fields: &[String]) -> Value {
 /// Kompilasi OpenSearch Query DSL ke ekspresi SQL parameter-bound yang aman.
 fn compile_query(q: &Value, params: &mut Vec<SqlValue>, now: DateTime<Utc>) -> Result<String> {
     let Some(obj) = q.as_object() else {
-        return Ok("1 = 1".to_string());
+        anyhow::bail!("query harus berupa objek JSON");
     };
     if obj.is_empty() || obj.contains_key("match_all") {
         return Ok("1 = 1".to_string());
@@ -721,12 +849,15 @@ fn compile_query(q: &Value, params: &mut Vec<SqlValue>, now: DateTime<Utc>) -> R
         if let Some(query_str) = qs_val.get("query").and_then(|v| v.as_str()) {
             return Ok(compile_fts_or_substr(query_str, params));
         }
+        anyhow::bail!("query_string wajib memiliki field 'query'");
     }
-    Ok("1 = 1".to_string())
+    let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    anyhow::bail!("operator query tidak didukung: {}", keys.join(", "))
 }
 
 fn compile_bool(bool_obj: &Map<String, Value>, params: &mut Vec<SqlValue>, now: DateTime<Utc>) -> Result<String> {
     let mut and_parts = Vec::new();
+    let mut has_positive_clause = false;
 
     for key in ["filter", "must"] {
         if let Some(val) = bool_obj.get(key) {
@@ -735,6 +866,9 @@ fn compile_bool(bool_obj: &Map<String, Value>, params: &mut Vec<SqlValue>, now: 
                 v if v.is_object() => vec![v],
                 _ => Vec::new(),
             };
+            if !items.is_empty() {
+                has_positive_clause = true;
+            }
             for item in items {
                 and_parts.push(format!("({})", compile_query(item, params, now)?));
             }
@@ -761,16 +895,24 @@ fn compile_bool(bool_obj: &Map<String, Value>, params: &mut Vec<SqlValue>, now: 
         let min_should = bool_obj
             .get("minimum_should_match")
             .and_then(|v| v.as_i64())
-            .unwrap_or_else(|| if and_parts.is_empty() { 1 } else { 0 });
+            .unwrap_or_else(|| if !has_positive_clause { 1 } else { 0 });
         if min_should >= 1 {
-            if items.is_empty() {
+            if (items.len() as i64) < min_should {
                 and_parts.push("1 = 0".to_string());
-            } else {
+            } else if min_should == 1 {
                 let mut or_parts = Vec::with_capacity(items.len());
                 for item in items {
                     or_parts.push(format!("({})", compile_query(item, params, now)?));
                 }
                 and_parts.push(format!("({})", or_parts.join(" OR ")));
+            } else {
+                let mut sum_terms = Vec::with_capacity(items.len());
+                for item in items {
+                    let compiled = compile_query(item, params, now)?;
+                    sum_terms.push(format!("(CASE WHEN ({}) THEN 1 ELSE 0 END)", compiled));
+                }
+                let min_idx = push_param(params, SqlValue::Integer(min_should));
+                and_parts.push(format!("(({}) >= ?{})", sum_terms.join(" + "), min_idx));
             }
         }
     }
@@ -852,7 +994,7 @@ fn compile_term(term_obj: &Map<String, Value>, params: &mut Vec<SqlValue>) -> Re
             Value::Bool(b) => b.to_string(),
             _ => continue,
         };
-        parts.push(compile_field_equals(field, &text, params));
+        parts.push(compile_field_equals(field, &text, params)?);
     }
     if parts.is_empty() {
         Ok("1 = 1".to_string())
@@ -875,7 +1017,7 @@ fn compile_terms(terms_obj: &Map<String, Value>, params: &mut Vec<SqlValue>) -> 
         for item in arr {
             let text = val_to_string(item);
             if !text.is_empty() {
-                or_parts.push(compile_field_equals(field, &text, params));
+                or_parts.push(compile_field_equals(field, &text, params)?);
             }
         }
         if or_parts.is_empty() {
@@ -891,34 +1033,40 @@ fn compile_terms(terms_obj: &Map<String, Value>, params: &mut Vec<SqlValue>) -> 
     }
 }
 
-fn compile_field_equals(field: &str, value: &str, params: &mut Vec<SqlValue>) -> String {
+fn compile_field_equals(field: &str, value: &str, params: &mut Vec<SqlValue>) -> Result<String> {
     let norm = field.trim_end_matches(".keyword");
     match norm {
         "agent.id" | "agent_id" => {
             let idx = push_param(params, SqlValue::Text(value.to_string()));
-            format!("agent_id = ?{}", idx)
+            Ok(format!("agent_id = ?{}", idx))
         }
         "agent.name" | "agent_name" => {
             let idx = push_param(params, SqlValue::Text(value.to_string()));
-            format!("agent_name = ?{}", idx)
+            Ok(format!("agent_name = ?{}", idx))
         }
         "rule.id" | "rule_id" => {
             let idx = push_param(params, SqlValue::Text(value.to_string()));
-            format!("rule_id = ?{}", idx)
+            Ok(format!("rule_id = ?{}", idx))
+        }
+        "rule.level" | "rule_level" => {
+            let lvl: i64 = value
+                .trim()
+                .parse()
+                .map_err(|_| anyhow::anyhow!("nilai rule.level tidak valid: {}", value))?;
+            let idx = push_param(params, SqlValue::Integer(lvl));
+            Ok(format!("rule_level = ?{}", idx))
         }
         "rule.mitre.id" | "mitre.id" => {
             let needle = format!("\"{}\"", value.to_ascii_uppercase());
             let idx = push_param(params, SqlValue::Text(needle));
-            format!("INSTR(mitre_ids_json, ?{}) > 0", idx)
+            Ok(format!("INSTR(mitre_ids_json, ?{}) > 0", idx))
         }
         "syscheck.path" => {
             let idx = push_param(params, SqlValue::Text(value.to_string()));
-            format!("syscheck_path = ?{}", idx)
+            // NULL syscheck_path harus bernilai false (0), bukan NULL, agar `must_not` tetap menyertakan non-FIM alert.
+            Ok(format!("(syscheck_path IS NOT NULL AND syscheck_path = ?{})", idx))
         }
-        _ => {
-            let idx = push_param(params, SqlValue::Text(value.to_lowercase()));
-            format!("INSTR(searchable_text, ?{}) > 0", idx)
-        }
+        _ => anyhow::bail!("field term tidak didukung: {}", field),
     }
 }
 
@@ -929,29 +1077,42 @@ fn compile_wildcard(wc_obj: &Map<String, Value>, params: &mut Vec<SqlValue>) -> 
             .as_str()
             .or_else(|| spec.get("value").and_then(|v| v.as_str()))
             .unwrap_or("");
+        let case_insensitive = spec
+            .get("case_insensitive")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         if pattern.is_empty() || pattern == "*" {
             continue;
         }
         let col_expr = map_wildcard_column(field);
 
-        // Fast-path: `*substring*` (tanpa wildcard di tengah setelah unescape)
+        // Fast-path: hanya bila pola diawali DAN diakhiri wildcard `*` tak ter-escape (`*substr*`)
         if let Some(plain_sub) = extract_plain_substring_wildcard(pattern) {
             if plain_sub.is_empty() {
                 continue;
             }
-            let idx = push_param(params, SqlValue::Text(plain_sub.to_lowercase()));
-            if col_expr == "searchable_text" {
-                parts.push(format!("INSTR(searchable_text, ?{}) > 0", idx));
+            if case_insensitive {
+                let idx = push_param(params, SqlValue::Text(plain_sub.to_lowercase()));
+                if col_expr == "searchable_text" {
+                    parts.push(format!("INSTR(searchable_text, ?{}) > 0", idx));
+                } else {
+                    parts.push(format!("INSTR(LOWER(COALESCE({}, '')), ?{}) > 0", col_expr, idx));
+                }
             } else {
-                parts.push(format!("INSTR(LOWER(COALESCE({}, '')), ?{}) > 0", col_expr, idx));
+                let idx = push_param(params, SqlValue::Text(plain_sub));
+                parts.push(format!("INSTR(COALESCE({}, ''), ?{}) > 0", col_expr, idx));
             }
-        } else {
+        } else if case_insensitive {
             let like_pat = opensearch_wildcard_to_sql_like(pattern);
             let idx = push_param(params, SqlValue::Text(like_pat.to_lowercase()));
             parts.push(format!(
                 "LOWER(COALESCE({}, '')) LIKE ?{} ESCAPE '\\'",
                 col_expr, idx
             ));
+        } else {
+            let glob_pat = opensearch_wildcard_to_sqlite_glob(pattern);
+            let idx = push_param(params, SqlValue::Text(glob_pat));
+            parts.push(format!("COALESCE({}, '') GLOB ?{}", col_expr, idx));
         }
     }
     if parts.is_empty() {
@@ -974,10 +1135,21 @@ fn map_wildcard_column(field: &str) -> &'static str {
     }
 }
 
-/// Jika pola OpenSearch wildcard berbentuk `*<literal tanpa * atau ?>*`, ekstrak `<literal>`.
+/// Ekstrak literal jika pola wildcard benar-benar `*<literal tanpa * atau ?>*` (unescaped leading+trailing `*`).
 fn extract_plain_substring_wildcard(pattern: &str) -> Option<String> {
-    let inner = pattern.strip_prefix('*').unwrap_or(pattern);
-    let inner = inner.strip_suffix('*').unwrap_or(inner);
+    let inner = pattern.strip_prefix('*')?.strip_suffix('*')?;
+    // Pastikan trailing `*` bukan hasil escape `\*`
+    let mut backslashes = 0usize;
+    for b in inner.as_bytes().iter().rev() {
+        if *b == b'\\' {
+            backslashes += 1;
+        } else {
+            break;
+        }
+    }
+    if backslashes % 2 == 1 {
+        return None;
+    }
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars();
     while let Some(c) = chars.next() {
@@ -991,6 +1163,27 @@ fn extract_plain_substring_wildcard(pattern: &str) -> Option<String> {
         }
     }
     Some(out)
+}
+
+fn opensearch_wildcard_to_sqlite_glob(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len() + 8);
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('*') => out.push_str("[*]"),
+                Some('?') => out.push_str("[?]"),
+                Some('[') => out.push_str("[[]"),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            },
+            '*' => out.push('*'),
+            '?' => out.push('?'),
+            '[' => out.push_str("[[]"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn opensearch_wildcard_to_sql_like(pattern: &str) -> String {
@@ -1206,11 +1399,39 @@ fn compute_aggregations(
             }
             AggAcc::DateHistogram {
                 name,
+                offset,
                 min_doc_count,
                 day_counts,
-                ..
             } => {
-                let buckets: Vec<Value> = day_counts
+                let mut filled = day_counts;
+                if min_doc_count == 0 && filled.len() >= 2 {
+                    if let (Some(first_key), Some(last_key)) = (
+                        filled.keys().next().cloned(),
+                        filled.keys().next_back().cloned(),
+                    ) {
+                        if let (Ok(mut cur_d), Ok(end_d)) = (
+                            NaiveDate::parse_from_str(&first_key, "%Y-%m-%d"),
+                            NaiveDate::parse_from_str(&last_key, "%Y-%m-%d"),
+                        ) {
+                            while cur_d <= end_d {
+                                let k = cur_d.format("%Y-%m-%d").to_string();
+                                filled.entry(k).or_insert_with(|| {
+                                    let ms = cur_d
+                                        .and_hms_opt(0, 0, 0)
+                                        .and_then(|n| offset.from_local_datetime(&n).single())
+                                        .map(|dt| dt.timestamp_millis())
+                                        .unwrap_or(0);
+                                    (ms, 0)
+                                });
+                                match cur_d.succ_opt() {
+                                    Some(next_d) => cur_d = next_d,
+                                    None => break,
+                                }
+                            }
+                        }
+                    }
+                }
+                let buckets: Vec<Value> = filled
                     .into_iter()
                     .filter(|(_, (_, count))| *count >= min_doc_count)
                     .map(|(day_str, (key_ms, doc_count))| {
@@ -1290,9 +1511,23 @@ fn row_matches_filter_agg(
                             }
                         }
                     }
+                    if let Some(v) = cond.get("gt").and_then(val_to_time_str) {
+                        if let Some(ms) = parse_opensearch_time(&v, now, true) {
+                            if ts_ms <= ms {
+                                return false;
+                            }
+                        }
+                    }
                     if let Some(v) = cond.get("lte").and_then(val_to_time_str) {
                         if let Some(ms) = parse_opensearch_time(&v, now, true) {
                             if ts_ms > ms {
+                                return false;
+                            }
+                        }
+                    }
+                    if let Some(v) = cond.get("lt").and_then(val_to_time_str) {
+                        if let Some(ms) = parse_opensearch_time(&v, now, false) {
+                            if ts_ms >= ms {
                                 return false;
                             }
                         }
@@ -1325,7 +1560,7 @@ pub fn parse_tz_offset(tz: &str) -> Option<FixedOffset> {
     let rest = &t[1..];
     let (h_str, m_str) = if let Some((h, m)) = rest.split_once(':') {
         (h, m)
-    } else if rest.len() == 4 {
+    } else if rest.len() == 4 && rest.as_bytes().iter().all(u8::is_ascii_digit) {
         (&rest[..2], &rest[2..])
     } else {
         return None;
@@ -1338,7 +1573,50 @@ pub fn parse_tz_offset(tz: &str) -> Option<FixedOffset> {
     FixedOffset::east_opt(sign * (h * 3600 + m * 60))
 }
 
-/// Parse waktu OpenSearch: ISO-8601, epoch (detik/ms), `now`, dan `now-90d` / `now-24h`.
+fn round_utc_datetime(dt: DateTime<Utc>, unit: char, is_upper_bound: bool) -> Option<DateTime<Utc>> {
+    match unit {
+        'd' => {
+            let d = dt.date_naive();
+            let naive = if is_upper_bound {
+                d.and_hms_milli_opt(23, 59, 59, 999)?
+            } else {
+                d.and_hms_opt(0, 0, 0)?
+            };
+            Some(Utc.from_utc_datetime(&naive))
+        }
+        'h' => {
+            let d = dt.date_naive();
+            let h = dt.hour();
+            let naive = if is_upper_bound {
+                d.and_hms_milli_opt(h, 59, 59, 999)?
+            } else {
+                d.and_hms_opt(h, 0, 0)?
+            };
+            Some(Utc.from_utc_datetime(&naive))
+        }
+        'm' => {
+            let d = dt.date_naive();
+            let naive = if is_upper_bound {
+                d.and_hms_milli_opt(dt.hour(), dt.minute(), 59, 999)?
+            } else {
+                d.and_hms_opt(dt.hour(), dt.minute(), 0)?
+            };
+            Some(Utc.from_utc_datetime(&naive))
+        }
+        's' => {
+            let d = dt.date_naive();
+            let naive = if is_upper_bound {
+                d.and_hms_milli_opt(dt.hour(), dt.minute(), dt.second(), 999)?
+            } else {
+                d.and_hms_opt(dt.hour(), dt.minute(), dt.second())?
+            };
+            Some(Utc.from_utc_datetime(&naive))
+        }
+        _ => None,
+    }
+}
+
+/// Parse waktu OpenSearch: ISO-8601, epoch (detik/ms), `now`, dan `now-90d` / `now-24h/h`.
 pub fn parse_opensearch_time(raw: &str, now: DateTime<Utc>, is_upper_bound: bool) -> Option<i64> {
     let v = raw.trim();
     if v.is_empty() {
@@ -1348,46 +1626,67 @@ pub fn parse_opensearch_time(raw: &str, now: DateTime<Utc>, is_upper_bound: bool
         return Some(now.timestamp_millis());
     }
     if let Some(rest) = v.strip_prefix("now") {
-        // Hilangkan pembulatan opsional `/d`, `/h` setelah offset
-        let expr = rest.split('/').next().unwrap_or(rest);
-        if expr.is_empty() {
-            return Some(now.timestamp_millis());
-        }
-        let sign = match expr.as_bytes().first().copied() {
-            Some(b'-') => -1i64,
-            Some(b'+') => 1i64,
-            _ => return None,
+        let (expr, round_unit) = match rest.split_once('/') {
+            Some((left, r)) => {
+                let ru = r.chars().next()?;
+                if r.len() != ru.len_utf8() {
+                    return None;
+                }
+                (left, Some(ru))
+            }
+            None => (rest, None),
         };
-        let qty_unit = &expr[1..];
-        let unit = qty_unit.chars().last()?;
-        let num_str = &qty_unit[..qty_unit.len() - unit.len_utf8()];
-        let qty: i64 = num_str.parse().ok()?;
-        let delta = match unit {
-            's' => Duration::seconds(sign * qty),
-            'm' => Duration::minutes(sign * qty),
-            'h' => Duration::hours(sign * qty),
-            'd' => Duration::days(sign * qty),
-            'w' => Duration::weeks(sign * qty),
-            _ => return None,
+        let target_dt = if expr.is_empty() {
+            now
+        } else {
+            let sign = match expr.as_bytes().first().copied() {
+                Some(b'-') => -1i64,
+                Some(b'+') => 1i64,
+                _ => return None,
+            };
+            let qty_unit = &expr[1..];
+            let unit = qty_unit.chars().last()?;
+            let num_str = &qty_unit[..qty_unit.len() - unit.len_utf8()];
+            let qty: i64 = num_str.parse().ok()?;
+            let signed_qty = sign.checked_mul(qty)?;
+            let delta = match unit {
+                's' => Duration::try_seconds(signed_qty)?,
+                'm' => Duration::try_minutes(signed_qty)?,
+                'h' => Duration::try_hours(signed_qty)?,
+                'd' => Duration::try_days(signed_qty)?,
+                'w' => Duration::try_weeks(signed_qty)?,
+                _ => return None,
+            };
+            now.checked_add_signed(delta)?
         };
-        return Some((now + delta).timestamp_millis());
+        let final_dt = if let Some(ru) = round_unit {
+            round_utc_datetime(target_dt, ru, is_upper_bound)?
+        } else {
+            target_dt
+        };
+        return Some(final_dt.timestamp_millis());
     }
 
     if v.len() >= 10 && v.bytes().all(|b| b.is_ascii_digit()) {
         if let Ok(n) = v.parse::<i64>() {
-            return Some(if v.len() >= 13 { n } else { n * 1000 });
+            return if v.len() >= 13 { Some(n) } else { n.checked_mul(1000) };
         }
     }
 
-    // Normalisasi offset `+0800` -> `+08:00` sebelum parse RFC3339
+    // Normalisasi offset `+0800` -> `+08:00` menggunakan cek byte ASCII aman (hindari panic boundary UTF-8)
     let mut normalized = v.to_string();
-    if normalized.len() >= 5 {
-        let tail = &normalized[normalized.len() - 5..];
-        let tb = tail.as_bytes();
-        if (tb[0] == b'+' || tb[0] == b'-') && tb[1..].iter().all(|b| b.is_ascii_digit()) {
-            let formatted = format!("{}:{}", &tail[..3], &tail[3..]);
-            let cut = normalized.len() - 5;
-            normalized.replace_range(cut.., &formatted);
+    let nlen = normalized.len();
+    if nlen >= 5 {
+        let tb = &normalized.as_bytes()[nlen - 5..];
+        if (tb[0] == b'+' || tb[0] == b'-') && tb[1..].iter().all(u8::is_ascii_digit) {
+            let formatted = format!(
+                "{}{}:{}{}",
+                tb[0] as char,
+                std::str::from_utf8(&tb[1..3]).ok()?,
+                "",
+                std::str::from_utf8(&tb[3..5]).ok()?
+            );
+            normalized.replace_range(nlen - 5.., &formatted);
         }
     }
     if let Ok(dt) = DateTime::parse_from_rfc3339(&normalized) {

@@ -136,8 +136,10 @@ class TestProcessChainRules(unittest.TestCase):
             self.assertFalse(re.search(cmd_re, cmd), f"False positive pada scheduled task benign: {cmd}")
 
     def test_n8n_cabang_chain_covers_all_rule_ids(self):
-        """Pastikan node 'Cabang Chain?' di deteksi-malware.json mencakup 110001..110099."""
+        """Pastikan node 'Cabang Chain?' mengevaluasi routing batas 110001..110099 dengan benar."""
         import json
+        import shutil
+        import subprocess
 
         wf_path = os.path.join(HERE, "..", "n8n-workflows", "deteksi-malware.json")
         with open(wf_path, encoding="utf-8") as f:
@@ -145,9 +147,38 @@ class TestProcessChainRules(unittest.TestCase):
         nodes = {n["name"]: n for n in wf.get("nodes", [])}
         self.assertIn("Cabang Chain?", nodes)
         expr = nodes["Cabang Chain?"]["parameters"]["conditions"]["conditions"][0]["leftValue"]
-        self.assertIn("110001", expr)
-        self.assertIn("110099", expr)
-        self.assertNotIn("110018", expr)
+        self.assertTrue(expr.startswith("={{") and expr.endswith("}}"))
+        js_expr = expr[3:-2].strip()
+
+        # Pastikan Ekstrak Chain juga mengecek N8N_WEBHOOK_SECRET
+        ekstrak_js = nodes["Ekstrak Chain"]["parameters"]["jsCode"]
+        self.assertIn("N8N_WEBHOOK_SECRET", ekstrak_js)
+        self.assertIn("x-soar-webhook-secret", ekstrak_js)
+
+        if shutil.which("node"):
+            probe_js = f"""
+const fn = ($json) => ({js_expr});
+const cases = [
+  [{{rule: {{id: "110000"}}}}, false],
+  [{{rule: {{id: "110001"}}}}, true],
+  [{{rule: {{id: "110018"}}}}, true],
+  [{{rule: {{id: "110039"}}}}, true],
+  [{{rule: {{id: "110099"}}}}, true],
+  [{{rule: {{id: "110100"}}}}, false],
+  [{{rule_id: 110001}}, true],
+  [{{rule_id: 110099}}, true],
+  [{{rule_id: 110000}}, false],
+  [{{rule_id: 110100}}, false],
+];
+for (const [payload, expected] of cases) {{
+  const got = fn(payload);
+  if (got !== expected) {{
+    console.error("Mismatch", payload, "got", got, "expected", expected);
+    process.exit(1);
+  }}
+}}
+"""
+            subprocess.run(["node", "-e", probe_js], check=True)
 
 
 if __name__ == "__main__":

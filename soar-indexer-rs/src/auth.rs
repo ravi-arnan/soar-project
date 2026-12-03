@@ -32,13 +32,13 @@ impl AuthConfig {
         let Ok(raw) = hv.to_str() else {
             return false;
         };
-        let Some(encoded) = raw
-            .strip_prefix("Basic ")
-            .or_else(|| raw.strip_prefix("basic "))
-        else {
+        let Some((scheme, rest)) = raw.split_once(' ') else {
             return false;
         };
-        let Ok(decoded_bytes) = STANDARD.decode(encoded.trim()) else {
+        if !scheme.eq_ignore_ascii_case("basic") {
+            return false;
+        }
+        let Ok(decoded_bytes) = STANDARD.decode(rest.trim()) else {
             return false;
         };
         let Ok(creds) = std::str::from_utf8(&decoded_bytes) else {

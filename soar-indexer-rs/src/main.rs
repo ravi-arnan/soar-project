@@ -25,7 +25,7 @@ mod auth;
 mod store;
 
 use auth::{basic_auth_middleware, is_loopback_bind, AuthConfig};
-use store::{AlertStore, IngestDoc};
+use store::{validate_retention_days, AlertStore, BulkActionKind, BulkOp, IngestDoc, WriteResultKind};
 
 #[derive(Parser, Debug, Clone)]
 #[command(
@@ -78,6 +78,15 @@ struct MitreQuery {
     until: Option<String>,
     agent_id: Option<String>,
     limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GetSearchQuery {
+    q: Option<String>,
+    size: Option<i64>,
+    from: Option<i64>,
+    #[serde(rename = "_source")]
+    source: Option<String>,
 }
 
 fn default_index_name() -> String {
@@ -156,25 +165,78 @@ async fn cluster_banner() -> impl IntoResponse {
 }
 
 async fn cluster_health(State(st): State<AppState>) -> impl IntoResponse {
-    let docs = tokio::task::spawn_blocking(move || st.store.count_docs())
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .unwrap_or(0);
-    Json(json!({
-        "cluster_name": "soar-native-cluster",
-        "status": "green",
-        "timed_out": false,
-        "number_of_nodes": 1,
-        "number_of_data_nodes": 1,
-        "active_primary_shards": 1,
-        "active_shards": 1,
-        "docs_count": docs,
-    }))
+    let res = tokio::task::spawn_blocking(move || st.store.count_docs()).await;
+    match res {
+        Ok(Ok(docs)) => (
+            StatusCode::OK,
+            Json(json!({
+                "cluster_name": "soar-native-cluster",
+                "status": "green",
+                "timed_out": false,
+                "number_of_nodes": 1,
+                "number_of_data_nodes": 1,
+                "active_primary_shards": 1,
+                "active_shards": 1,
+                "docs_count": docs,
+            })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "cluster_name": "soar-native-cluster",
+                "status": "red",
+                "error": e.to_string(),
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "cluster_name": "soar-native-cluster",
+                "status": "red",
+                "error": e.to_string(),
+            })),
+        )
+            .into_response(),
+    }
 }
 
-async fn search_all_get(State(st): State<AppState>) -> impl IntoResponse {
-    execute_search(st, None, json!({ "query": { "match_all": {} } })).await
+fn build_get_search_body(q: GetSearchQuery) -> Value {
+    let mut obj = serde_json::Map::new();
+    if let Some(s) = q.size {
+        obj.insert("size".into(), json!(s));
+    }
+    if let Some(f) = q.from {
+        obj.insert("from".into(), json!(f));
+    }
+    if let Some(src) = q.source {
+        let trimmed = src.trim();
+        if trimmed.eq_ignore_ascii_case("false") {
+            obj.insert("_source".into(), json!(false));
+        } else if !trimmed.eq_ignore_ascii_case("true") {
+            let fields: Vec<String> = trimmed
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            obj.insert("_source".into(), json!(fields));
+        }
+    }
+    if let Some(qs) = q.q.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        obj.insert("query".into(), json!({ "query_string": { "query": qs } }));
+    } else {
+        obj.insert("query".into(), json!({ "match_all": {} }));
+    }
+    Value::Object(obj)
+}
+
+async fn search_all_get(
+    State(st): State<AppState>,
+    Query(q): Query<GetSearchQuery>,
+) -> impl IntoResponse {
+    execute_search(st, None, build_get_search_body(q)).await
 }
 
 async fn search_all_post(State(st): State<AppState>, Json(body): Json<Value>) -> impl IntoResponse {
@@ -184,8 +246,9 @@ async fn search_all_post(State(st): State<AppState>, Json(body): Json<Value>) ->
 async fn search_index_get(
     State(st): State<AppState>,
     AxumPath(index): AxumPath<String>,
+    Query(q): Query<GetSearchQuery>,
 ) -> impl IntoResponse {
-    execute_search(st, Some(index), json!({ "query": { "match_all": {} } })).await
+    execute_search(st, Some(index), build_get_search_body(q)).await
 }
 
 async fn search_index_post(
@@ -259,7 +322,16 @@ async fn index_doc_inner(st: AppState, index: String, doc_id: String, body: Valu
     .await;
 
     match res {
-        Ok(Ok(id)) => (
+        Ok(Ok((WriteResultKind::Updated, id))) => (
+            StatusCode::OK,
+            Json(json!({
+                "_index": index,
+                "_id": id,
+                "result": "updated",
+            })),
+        )
+            .into_response(),
+        Ok(Ok((_, id))) => (
             StatusCode::CREATED,
             Json(json!({
                 "_index": index,
@@ -306,7 +378,7 @@ async fn bulk_inner(st: AppState, default_index: Option<String>, raw: Bytes) -> 
         }
     };
 
-    let mut docs = Vec::new();
+    let mut ops = Vec::new();
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let fallback_idx = default_index.unwrap_or_else(default_index_name);
 
@@ -319,12 +391,30 @@ async fn bulk_inner(st: AppState, default_index: Option<String>, raw: Bytes) -> 
                 .into_response();
         };
 
-        let meta = action_val
-            .get("index")
-            .or_else(|| action_val.get("create"))
-            .or_else(|| action_val.get("update"));
+        if action_val.get("delete").is_some() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "aksi bulk 'delete' belum didukung" })),
+            )
+                .into_response();
+        }
+        if action_val.get("update").is_some() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "aksi bulk 'update' belum didukung" })),
+            )
+                .into_response();
+        }
 
-        if let Some(meta_obj) = meta {
+        let action_kind = if action_val.get("create").is_some() {
+            Some((BulkActionKind::Create, action_val.get("create")))
+        } else if action_val.get("index").is_some() {
+            Some((BulkActionKind::Index, action_val.get("index")))
+        } else {
+            None
+        };
+
+        if let Some((kind, Some(meta_obj))) = action_kind {
             let Some(doc_line) = lines.next() else {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -349,37 +439,59 @@ async fn bulk_inner(st: AppState, default_index: Option<String>, raw: Bytes) -> 
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| st.next_doc_id());
-            docs.push(IngestDoc {
-                id: doc_id,
-                index_name: idx_name,
-                body: doc_val,
+            ops.push(BulkOp {
+                action: kind,
+                doc: IngestDoc {
+                    id: doc_id,
+                    index_name: idx_name,
+                    body: doc_val,
+                },
             });
         } else {
             // Mendukung juga NDJSON dokumen langsung tanpa baris action
-            docs.push(IngestDoc {
-                id: st.next_doc_id(),
-                index_name: fallback_idx.clone(),
-                body: action_val,
+            ops.push(BulkOp {
+                action: BulkActionKind::Index,
+                doc: IngestDoc {
+                    id: st.next_doc_id(),
+                    index_name: fallback_idx.clone(),
+                    body: action_val,
+                },
             });
         }
     }
 
     let store = st.store.clone();
-    let res = tokio::task::spawn_blocking(move || store.bulk_index(docs)).await;
+    let res = tokio::task::spawn_blocking(move || store.bulk_index(ops)).await;
     match res {
         Ok(Ok(outcomes)) => {
             let mut has_errors = false;
             let items: Vec<Value> = outcomes
                 .into_iter()
-                .map(|item| match item {
-                    Ok((idx, id)) => json!({
-                        "index": { "_index": idx, "_id": id, "status": 201 }
-                    }),
-                    Err(err) => {
-                        has_errors = true;
-                        json!({
-                            "index": { "status": 400, "error": err }
-                        })
+                .map(|(act, result)| {
+                    let act_key = match act {
+                        BulkActionKind::Create => "create",
+                        BulkActionKind::Index => "index",
+                    };
+                    match result {
+                        Ok((kind, idx, id)) => {
+                            let st_code = match kind {
+                                WriteResultKind::Updated => 200,
+                                _ => 201,
+                            };
+                            let result_label = match kind {
+                                WriteResultKind::Updated => "updated",
+                                _ => "created",
+                            };
+                            json!({
+                                act_key: { "_index": idx, "_id": id, "status": st_code, "result": result_label }
+                            })
+                        }
+                        Err((st_code, err)) => {
+                            has_errors = true;
+                            json!({
+                                act_key: { "status": st_code, "error": err }
+                            })
+                        }
                     }
                 })
                 .collect();
@@ -461,7 +573,8 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
-    let password = args.password.trim().to_string();
+    validate_retention_days(args.retention_days)?;
+    let password = args.password.clone();
     if password.is_empty() && !is_loopback_bind(&args.bind) && !args.allow_insecure_no_auth {
         anyhow::bail!(
             "SOAR_INDEXER_PASS wajib diisi jika bind non-loopback ({}) kecuali dengan --allow-insecure-no-auth",
@@ -733,6 +846,82 @@ mod tests {
             .unwrap();
         assert_eq!(multi.total_hits, 3);
         assert_eq!(multi.hits[0]["_source"], json!({}));
+
+        // Nested `_source` projection hanya mengambil `agent.id` (tanpa `agent.name`)
+        let nested_proj = store
+            .search(
+                Some("wazuh-alerts-4.x-2026.12.02"),
+                &json!({ "_source": ["agent.id"], "size": 10 }),
+            )
+            .unwrap();
+        assert_eq!(nested_proj.hits[0]["_source"], json!({ "agent": { "id": "003" } }));
+
+        // Operator tak dikenal harus error (bukan silent match_all)
+        assert!(store
+            .search(None, &json!({ "query": { "prefix": { "agent.name": "ravi" } } }))
+            .is_err());
+
+        // term exact pada field tak dikenal juga harus error
+        assert!(store
+            .search(None, &json!({ "query": { "term": { "unknown.field": "x" } } }))
+            .is_err());
+
+        // term rule.level + case-sensitive wildcard + min_doc_count: 0 gap fill
+        let lvl7 = store
+            .search(None, &json!({ "query": { "term": { "rule.level": 7 } } }))
+            .unwrap();
+        assert_eq!(lvl7.total_hits, 1);
+
+        let cs_miss = store
+            .search(
+                None,
+                &json!({ "query": { "wildcard": { "agent.name": { "value": "RAVI-*" } } } }),
+            )
+            .unwrap();
+        assert_eq!(cs_miss.total_hits, 0);
+
+        // Index isolation: doc_id yang sama di 2 index berbeda tidak saling menimpa
+        store
+            .index_doc(IngestDoc {
+                id: "shared-id".into(),
+                index_name: "alerts-a".into(),
+                body: json!({ "@timestamp": "2026-12-01T01:00:00Z", "agent": { "id": "1" }, "rule": { "level": 5 } }),
+            })
+            .unwrap();
+        store
+            .index_doc(IngestDoc {
+                id: "shared-id".into(),
+                index_name: "alerts-b".into(),
+                body: json!({ "@timestamp": "2026-12-03T01:00:00Z", "agent": { "id": "2" }, "rule": { "level": 5 } }),
+            })
+            .unwrap();
+        assert_eq!(
+            store.search(Some("alerts-a"), &json!({})).unwrap().total_hits,
+            1
+        );
+        assert_eq!(
+            store.search(Some("alerts-b"), &json!({})).unwrap().total_hits,
+            1
+        );
+        // Empty entry pada daftar index ditolak (bukan wildcard all)
+        assert!(store.search(Some("alerts-a,"), &json!({})).is_err());
+
+        // min_doc_count: 0 mengisi hari kosong (2026-12-02) di antara tgl 1 dan tgl 3
+        let gap_hist = store
+            .search(
+                Some("alerts-a,alerts-b"),
+                &json!({
+                    "size": 0,
+                    "aggs": {
+                        "daily": { "date_histogram": { "field": "@timestamp", "time_zone": "+00:00", "min_doc_count": 0 } }
+                    }
+                }),
+            )
+            .unwrap();
+        let gap_buckets = gap_hist.aggregations["daily"]["buckets"].as_array().unwrap();
+        assert_eq!(gap_buckets.len(), 3);
+        assert_eq!(gap_buckets[1]["key_as_string"], "2026-12-02");
+        assert_eq!(gap_buckets[1]["doc_count"], 0);
     }
 
     #[test]
@@ -748,8 +937,17 @@ mod tests {
         );
         assert_eq!(
             store::parse_opensearch_time("now-24h/h", now, false),
-            Some((now - ChronoDuration::hours(24)).timestamp_millis())
+            Some(Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap().timestamp_millis())
         );
+        assert_eq!(
+            store::parse_opensearch_time("now-1d/d", now, true),
+            Some(Utc.with_ymd_and_hms(2026, 12, 2, 23, 59, 59).unwrap().timestamp_millis() + 999)
+        );
+        // Overflow & UTF-8 boundary invalid harus None (bukan panic)
+        assert_eq!(store::parse_opensearch_time("now-9999999999999999d", now, false), None);
+        assert_eq!(store::parse_opensearch_time("ééé+0800", now, false), None);
+        assert_eq!(store::parse_tz_offset("+éééé"), None);
+        assert!(store::validate_retention_days(u64::MAX).is_err());
 
         let st = AlertStore::open_in_memory().unwrap();
         st.index_doc(IngestDoc {
@@ -805,6 +1003,16 @@ mod tests {
         .await;
         assert_eq!(st_unauth, 401);
 
+        // Skema BASIC huruf besar/campuran diterima
+        let (st_banner, _) = raw_http_request(&addr, "GET", "/", Some(&tok), "application/json", "").await;
+        assert_eq!(st_banner, 200);
+        let mut stream_upper = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        let req_upper = format!("GET / HTTP/1.1\r\nHost: {}\r\nAuthorization: BASIC {}\r\nConnection: close\r\n\r\n", addr, tok);
+        stream_upper.write_all(req_upper.as_bytes()).await.unwrap();
+        let mut ubuf = Vec::new();
+        stream_upper.read_to_end(&mut ubuf).await.unwrap();
+        assert!(String::from_utf8_lossy(&ubuf).starts_with("HTTP/1.1 200"));
+
         // Bulk NDJSON ingest dengan auth
         let ndjson = concat!(
             r#"{"index":{"_index":"wazuh-alerts-4.x-2026.12.03","_id":"b1"}}"#,
@@ -854,5 +1062,43 @@ mod tests {
         let m_json: Value = serde_json::from_str(&body_mitre).unwrap();
         assert_eq!(m_json["total_events"], 1);
         assert_eq!(m_json["techniques"].as_array().unwrap().len(), 2);
+
+        // Bulk delete & update ditolak 400 (tidak jatuh ke raw doc); create duplikat 409; GET _search?q= bekerja
+        let (st_del, _) = raw_http_request(
+            &addr,
+            "POST",
+            "/_bulk",
+            Some(&tok),
+            "application/x-ndjson",
+            "{\"delete\":{\"_index\":\"wazuh-alerts-4.x-2026.12.03\",\"_id\":\"b1\"}}\n",
+        )
+        .await;
+        assert_eq!(st_del, 400);
+
+        let (st_create_dup, body_dup) = raw_http_request(
+            &addr,
+            "POST",
+            "/_bulk",
+            Some(&tok),
+            "application/x-ndjson",
+            "{\"create\":{\"_index\":\"wazuh-alerts-4.x-2026.12.03\",\"_id\":\"b1\"}}\n{\"@timestamp\":\"2026-12-03T04:00:00Z\"}\n",
+        )
+        .await;
+        assert_eq!(st_create_dup, 200);
+        let dup_json: Value = serde_json::from_str(&body_dup).unwrap();
+        assert_eq!(dup_json["errors"], true);
+        assert_eq!(dup_json["items"][0]["create"]["status"], 409);
+
+        let (st_get_q, body_get_q) = raw_http_request(
+            &addr,
+            "GET",
+            "/wazuh-alerts-*/_search?q=nonexistent_token_xyz&size=5",
+            Some(&tok),
+            "application/json",
+            "",
+        )
+        .await;
+        assert_eq!(st_get_q, 200);
+        assert_eq!(serde_json::from_str::<Value>(&body_get_q).unwrap()["hits"]["total"]["value"], 0);
     }
 }
