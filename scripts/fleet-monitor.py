@@ -765,11 +765,23 @@ def build_fleet(cfg):
     misp_url = os.environ.get("MISP_HEALTH_URL", "http://127.0.0.1:8090/healthz")
     alert_log_url = os.environ.get("ALERT_LOG_HEALTH_URL", "http://127.0.0.1:8091/healthz")
     wazuh_enabled = _wazuh_enabled()
+    indexer_ok = (
+        check_http(f"{INDEXER_URL}/healthz")
+        if (not wazuh_enabled and _indexer_enabled())
+        else ((len(wazuh_agents) > 0) if wazuh_enabled else False)
+    )
+    indexer_engine = (
+        "soar-indexer-rs"
+        if (not wazuh_enabled and _indexer_enabled())
+        else ("opensearch" if wazuh_enabled else "disabled")
+    )
     health = {
         "n8n": check_http(cfg["n8n_url"]),
         "gemini": has_gemini,
         "wazuh_enabled": wazuh_enabled,
         "wazuh_api": (len(wazuh_agents) > 0) if wazuh_enabled else False,
+        "indexer": indexer_ok,
+        "indexer_engine": indexer_engine,
         "misp": check_http(misp_url),
         "alert_log": check_http(alert_log_url),
         "ai_circuit_breaker": AI_CIRCUIT_BREAKER.snapshot(),

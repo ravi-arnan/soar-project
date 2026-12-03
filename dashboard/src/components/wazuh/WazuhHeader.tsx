@@ -211,15 +211,23 @@ export const WazuhHeader = React.memo(function WazuhHeader({
                     </span>
                   </div>
                   <div className="flex justify-between items-center">
-                    <span>Wazuh Manager API</span>
+                    <span>
+                      {health?.wazuh_enabled === false ? 'SOAR Native Indexer' : 'Wazuh Manager API'}
+                    </span>
                     <span
                       className={
-                        health?.wazuh_api
+                        (health?.wazuh_enabled === false ? health?.indexer : health?.wazuh_api)
                           ? 'text-[#017D73] font-medium'
                           : 'text-[#BD271E] font-medium'
                       }
                     >
-                      {health?.wazuh_api ? 'Terhubung' : 'Offline'}
+                      {health?.wazuh_enabled === false
+                        ? health?.indexer
+                          ? 'Aktif'
+                          : 'Terputus'
+                        : health?.wazuh_api
+                          ? 'Terhubung'
+                          : 'Offline'}
                     </span>
                   </div>
                   <div className="flex justify-between items-center">
@@ -434,16 +442,25 @@ export const WazuhHeader = React.memo(function WazuhHeader({
                     ? `Notifikasi & Alert (${runningTasksCount} proses berjalan)`
                     : 'Notifikasi & Alert'
                 }
-                aria-label="Notifikasi & Alert"
+                aria-label={
+                  runningTasksCount > 0
+                    ? `Notifikasi & Alert (${runningTasksCount} proses berjalan)`
+                    : 'Notifikasi & Alert'
+                }
                 aria-expanded={activeMenu === 'notifications'}
               >
-                <WuiIcon type="bell" size="m" />
-                {runningTasksCount > 0 && (
-                  <span className="px-1.5 py-0 bg-[#006BB4] text-white text-[11px] font-semibold leading-4 rounded-[3px] inline-flex items-center gap-1 tabular-nums">
-                    <WuiIcon type="refresh" size={10} className="animate-spin" />
-                    {runningTasksCount}
-                  </span>
-                )}
+                <span className="relative inline-flex items-center justify-center">
+                  <WuiIcon type="bell" size="m" />
+                  {runningTasksCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-0.5 flex h-2 w-2"
+                    >
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#3595F9] opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-[#006BB4] ring-[1.5px] ring-white" />
+                    </span>
+                  )}
+                </span>
                 {totalThreats > 0 && (
                   <span className="px-1 py-0 bg-[#BD271E] text-white text-[11px] font-semibold leading-4 rounded-[3px] tabular-nums">
                     {totalThreats > 99 ? '99+' : totalThreats}
@@ -876,7 +893,11 @@ export const WazuhHeader = React.memo(function WazuhHeader({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#535966]">Detection Engine:</span>
-                  <span className="font-mono font-medium">Wazuh Manager 4.14.10 (SIEM / FIM)</span>
+                  <span className="font-mono font-medium">
+                    {health?.wazuh_enabled === false
+                      ? 'SOAR Native Core (soar-indexer-rs)'
+                      : 'Wazuh Manager 4.14.10 (SIEM / FIM)'}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#535966]">Automation Core:</span>

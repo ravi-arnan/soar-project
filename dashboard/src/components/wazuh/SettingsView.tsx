@@ -115,25 +115,48 @@ export function SettingsView({
     };
   };
 
+  const isNativeCore = health?.wazuh_enabled === false;
+  const indexerOk = isNativeCore ? !!health?.indexer : !!health?.wazuh_api;
+
   const components: ComponentResource[] = [
-    {
-      name: 'Wazuh Indexer (OpenSearch Cluster)',
-      category: 'storage',
-      role: 'Penyimpanan event terpusat, pengindeksan telemetri FIM & audit log riwayat',
-      ...resolveMem(['single-node-wazuh.indexer-1', 'wazuh.indexer']),
-      status: health?.wazuh_api ? 'Online' : 'Offline',
-      isOk: !!health?.wazuh_api,
-      port: ':9200',
-    },
-    {
-      name: 'Wazuh Manager Core (Analysisd)',
-      category: 'core',
-      role: 'Mesin korelasi aturan Sysmon, decoder rantai proses, dan trigger Active Response',
-      ...resolveMem(['single-node-wazuh.manager-1', 'wazuh.manager']),
-      status: health?.wazuh_api ? 'Online' : 'Offline',
-      isOk: !!health?.wazuh_api,
-      port: ':1514, :55000',
-    },
+    isNativeCore
+      ? {
+          name: 'SOAR Native Indexer (soar-indexer-rs)',
+          category: 'storage',
+          role: 'Penyimpanan event SQLite/FTS5 terpusat, pencarian DSL OpenSearch & analitik MITRE ATT&CK',
+          ...resolveMem(['soar-indexer', 'soar-indexer-rs']),
+          status: indexerOk ? 'Online' : 'Offline',
+          isOk: indexerOk,
+          port: ':9200',
+        }
+      : {
+          name: 'Wazuh Indexer (OpenSearch Cluster)',
+          category: 'storage',
+          role: 'Penyimpanan event terpusat, pengindeksan telemetri FIM & audit log riwayat',
+          ...resolveMem(['single-node-wazuh.indexer-1', 'wazuh.indexer']),
+          status: health?.wazuh_api ? 'Online' : 'Offline',
+          isOk: !!health?.wazuh_api,
+          port: ':9200',
+        },
+    isNativeCore
+      ? {
+          name: 'SOAR Health Monitor & Callback Daemon',
+          category: 'core',
+          role: 'Pemantau kesehatan layanan 30s, collector telemetry host, dan poller aksi Telegram HITL',
+          ...resolveMem(['health-monitor', 'tg-callback-poller']),
+          status: online ? 'Online' : 'Offline',
+          isOk: online,
+          port: 'Daemon',
+        }
+      : {
+          name: 'Wazuh Manager Core (Analysisd)',
+          category: 'core',
+          role: 'Mesin korelasi aturan Sysmon, decoder rantai proses, dan trigger Active Response',
+          ...resolveMem(['single-node-wazuh.manager-1', 'wazuh.manager']),
+          status: health?.wazuh_api ? 'Online' : 'Offline',
+          isOk: !!health?.wazuh_api,
+          port: ':1514, :55000',
+        },
     {
       name: 'n8n Orchestrator (Otak SOAR)',
       category: 'orchestration',

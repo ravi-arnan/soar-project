@@ -170,7 +170,10 @@ export interface FleetBackgroundTask {
 export interface FleetHealth {
   n8n: boolean;
   gemini: boolean;
+  wazuh_enabled?: boolean;
   wazuh_api: boolean;
+  indexer?: boolean;
+  indexer_engine?: string;
   misp?: boolean;
   alert_log?: boolean;
   container_stats?: ContainerStatsSnapshot | null;
@@ -398,7 +401,9 @@ export function useFleet(pollMs = 5000): UseFleetResult {
           sameSeverity &&
           prevHealth.n8n === nextHealth.n8n &&
           prevHealth.gemini === nextHealth.gemini &&
+          prevHealth.wazuh_enabled === nextHealth.wazuh_enabled &&
           prevHealth.wazuh_api === nextHealth.wazuh_api &&
+          prevHealth.indexer === nextHealth.indexer &&
           prevHealth.misp === nextHealth.misp &&
           prevHealth.alert_log === nextHealth.alert_log &&
           prev.agents.length === data.snapshot.agents.length &&
