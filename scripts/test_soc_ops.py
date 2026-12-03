@@ -573,6 +573,54 @@ class SocOpsTests(unittest.TestCase):
         self.assertEqual(h_res["total"], 1)
         self.assertEqual(h_res["events"][0]["id"], ev_id)
 
+    def test_heartbeat_manifest_sync_and_restore_cleanup(self):
+        # 1. Heartbeat melaporkan quarantined_files dari manifest.json agent (mis. sebelum era ACK)
+        code, hb = self.request(
+            "POST",
+            "/api/heartbeat",
+            {
+                "id": "009",
+                "name": "nixbox",
+                "version": "0.4.0",
+                "os": "linux",
+                "quarantined_files": [
+                    {
+                        "original": "/home/ravi/Downloads/legacy_malware.exe",
+                        "quarantined": "/home/ravi/.soar-quarantine/legacy_malware.exe.1795358692.quarantined",
+                        "timestamp": 1795358692,
+                    }
+                ],
+            },
+            token=TEST_POLL_TOKEN_009,
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(hb["status"], "ok")
+
+        # Muncul di /api/quarantine walau tak ada baris commands sebelumnya
+        code, vault = self.request("GET", "/api/quarantine?agent_id=009", token=TEST_COMMAND_TOKEN)
+        self.assertEqual(code, 200)
+        self.assertEqual(vault["total"], 1)
+        self.assertEqual(vault["files"][0]["command_id"], "manifest")
+        self.assertEqual(vault["files"][0]["target"], "/home/ravi/Downloads/legacy_malware.exe")
+
+        # 2. Restore ACK sukses langsung membersihkan entri manifest di DB
+        self.request(
+            "POST",
+            "/api/commands",
+            {"agent_id": "009", "action": "restore", "target": "/home/ravi/Downloads/legacy_malware.exe"},
+            token=TEST_COMMAND_TOKEN,
+        )
+        _, poll_res = self.request("GET", "/api/commands?agent_id=009", token=TEST_POLL_TOKEN_009)
+        r_id = poll_res["commands"][0]["id"]
+        self.request(
+            "POST",
+            "/api/commands/ack",
+            {"id": r_id, "agent_id": "009", "status": "succeeded", "output": "restored"},
+            token=TEST_POLL_TOKEN_009,
+        )
+        _, vault_after = self.request("GET", "/api/quarantine?agent_id=009", token=TEST_COMMAND_TOKEN)
+        self.assertEqual(vault_after["total"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -106,6 +106,17 @@ def init_soc_tables(conn):
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_triage_status ON alert_triage(status, updated_at DESC)"
     )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS agent_quarantine_manifest (
+            agent_id TEXT NOT NULL,
+            target TEXT NOT NULL,
+            quarantined_path TEXT NOT NULL DEFAULT '',
+            quarantined_at TEXT NOT NULL DEFAULT '',
+            quarantined_epoch REAL NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (agent_id, target)
+        )"""
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -345,18 +356,83 @@ def list_command_history(db_fn, agent_id=None, status=None, action=None, limit=1
     }
 
 
+def sync_agent_quarantine_manifest(db_fn, agent_id, items, now_iso=None):
+    """Sinkronkan snapshot manifest.json karantina dari heartbeat agent."""
+    aid = str(agent_id or "").strip()
+    if not aid or not isinstance(items, list):
+        return 0
+    now_iso = now_iso or _now_wita_iso()
+    cleaned = []
+    seen_targets = set()
+    for raw in items[:200]:
+        if not isinstance(raw, dict):
+            continue
+        orig = str(raw.get("original") or "").strip()[:512]
+        qpath = str(raw.get("quarantined") or "").strip()[:512]
+        if not orig or not qpath or orig in seen_targets:
+            continue
+        seen_targets.add(orig)
+        try:
+            ts_val = float(raw.get("timestamp") or 0)
+        except (TypeError, ValueError):
+            ts_val = 0.0
+        # Timestamp negatif atau nol ditangani aman ke ISO WITA
+        if ts_val > 0:
+            q_iso = datetime.fromtimestamp(ts_val, tz=WITA).isoformat()
+        else:
+            q_iso = now_iso
+        cleaned.append((aid, orig, qpath, q_iso, ts_val, now_iso))
+
+    try:
+        with closing(db_fn()) as conn, conn:
+            conn.execute("DELETE FROM agent_quarantine_manifest WHERE agent_id = ?", (aid,))
+            if cleaned:
+                conn.executemany(
+                    """INSERT INTO agent_quarantine_manifest
+                       (agent_id, target, quarantined_path, quarantined_at, quarantined_epoch, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    cleaned,
+                )
+        return len(cleaned)
+    except Exception as exc:
+        print(f"sync_agent_quarantine_manifest error: {exc}", flush=True)
+        return 0
+
+
+def remove_agent_quarantine_manifest(db_fn, agent_id, target):
+    """Hapus satu entri manifest karantina di DB saat agent melaporkan ACK restore sukses."""
+    aid = str(agent_id or "").strip()
+    tgt = str(target or "").strip()
+    if not aid or not tgt:
+        return
+    try:
+        with closing(db_fn()) as conn, conn:
+            conn.execute(
+                "DELETE FROM agent_quarantine_manifest WHERE agent_id = ? AND (target = ? OR quarantined_path = ?)",
+                (aid, tgt, tgt),
+            )
+    except Exception as exc:
+        print(f"remove_agent_quarantine_manifest error: {exc}", flush=True)
+
+
 def list_quarantined_files(db_fn, agent_id=None, limit=200):
-    """Daftar berkas terkarantina aktif berdasarkan command `quarantine` vs `restore` sukses."""
+    """Daftar berkas terkarantina aktif gabungan manifest agent & command `quarantine`/`restore` sukses."""
     try:
         safe_limit = max(1, min(int(limit or 200), 500))
     except (TypeError, ValueError):
         safe_limit = 200
 
+    aid_filter = (
+        str(agent_id).strip()
+        if agent_id and str(agent_id).strip().lower() not in ("", "all")
+        else None
+    )
+
     where = ["LOWER(action) IN ('quarantine', 'restore')", "status = 'succeeded'"]
     params = []
-    if agent_id and str(agent_id).strip().lower() not in ("", "all"):
+    if aid_filter:
         where.append("agent_id = ?")
-        params.append(str(agent_id).strip())
+        params.append(aid_filter)
     clause = " WHERE " + " AND ".join(where)
 
     active = {}
@@ -366,25 +442,51 @@ def list_quarantined_files(db_fn, agent_id=None, limit=200):
                 f"SELECT * FROM commands{clause} ORDER BY created_epoch ASC, id ASC",
                 params,
             ).fetchall()
-        for r in rows:
-            act = str(r["action"] or "").strip().lower()
-            aid = str(r["agent_id"] or "").strip()
-            tgt = str(r["target"] or "").strip()
-            if not aid or not tgt:
-                continue
-            key = (aid, tgt)
-            if act == "quarantine":
-                active[key] = {
-                    "command_id": r["id"],
-                    "agent_id": aid,
-                    "target": tgt,
-                    "quarantined_at": r["completed_at"] or r["created_at"],
-                    "requested_by": r["requested_by"] or "-",
-                    "output": r["output"] or "",
-                    "epoch": float(r["created_epoch"] or 0),
-                }
-            elif act == "restore":
-                active.pop(key, None)
+            for r in rows:
+                act = str(r["action"] or "").strip().lower()
+                aid = str(r["agent_id"] or "").strip()
+                tgt = str(r["target"] or "").strip()
+                if not aid or not tgt:
+                    continue
+                key = (aid, tgt)
+                if act == "quarantine":
+                    active[key] = {
+                        "command_id": r["id"],
+                        "agent_id": aid,
+                        "target": tgt,
+                        "quarantined_at": r["completed_at"] or r["created_at"],
+                        "requested_by": r["requested_by"] or "-",
+                        "output": r["output"] or "",
+                        "epoch": float(r["created_epoch"] or 0),
+                    }
+                elif act == "restore":
+                    active.pop(key, None)
+
+            m_clause = " WHERE agent_id = ?" if aid_filter else ""
+            m_params = [aid_filter] if aid_filter else []
+            m_rows = conn.execute(
+                f"SELECT * FROM agent_quarantine_manifest{m_clause} ORDER BY quarantined_epoch DESC",
+                m_params,
+            ).fetchall()
+            for mr in m_rows:
+                aid = str(mr["agent_id"] or "").strip()
+                tgt = str(mr["target"] or "").strip()
+                if not aid or not tgt:
+                    continue
+                key = (aid, tgt)
+                if key in active:
+                    if not active[key].get("output") and mr["quarantined_path"]:
+                        active[key]["output"] = str(mr["quarantined_path"])
+                else:
+                    active[key] = {
+                        "command_id": "manifest",
+                        "agent_id": aid,
+                        "target": tgt,
+                        "quarantined_at": mr["quarantined_at"] or mr["updated_at"] or "",
+                        "requested_by": "agent-manifest",
+                        "output": mr["quarantined_path"] or "",
+                        "epoch": float(mr["quarantined_epoch"] or 0),
+                    }
     except Exception as exc:
         print(f"list_quarantined_files error: {exc}", flush=True)
 

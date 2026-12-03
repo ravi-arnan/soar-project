@@ -28,7 +28,7 @@ let
 
   soar-agent = pkgs.rustPlatform.buildRustPackage {
     pname = "soar-agent";
-    version = "0.3.0";
+    version = "0.4.0";
     src = cfg.packageSource;
     cargoLock.lockFile = cfg.packageSource + "/Cargo.lock";
     nativeBuildInputs = [ pkgs.pkg-config ];

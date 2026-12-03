@@ -1059,6 +1059,8 @@ async fn main() -> Result<()> {
             let ram_total_gb = sys.total_memory() as f64 / 1_073_741_824.0;
             let ram_used_gb = sys.used_memory() as f64 / 1_073_741_824.0;
 
+            let qdir = get_quarantine_dir();
+            let quarantined_files = collect_active_quarantine_records(&qdir);
             let payload = serde_json::json!({
                 "id": hb_id,
                 "name": hb_name,
@@ -1066,6 +1068,7 @@ async fn main() -> Result<()> {
                 "os": os,
                 "ip": "",
                 "watch_paths": hb_watch_paths,
+                "quarantined_files": quarantined_files,
                 "cpu_pct": (cpu_pct * 100.0).round() / 100.0,
                 "ram_gb": {
                     "total": (ram_total_gb * 100.0).round() / 100.0,
@@ -1828,6 +1831,20 @@ fn read_quarantine_manifest(qdir: &Path) -> Vec<QuarantineRecord> {
     } else {
         vec![]
     }
+}
+
+/// Ambil daftar berkas karantina aktif (tercatat di manifest dan filenya masih ada di disk), max 100 terbaru.
+fn collect_active_quarantine_records(qdir: &Path) -> Vec<QuarantineRecord> {
+    let records = read_quarantine_manifest(qdir);
+    let mut active: Vec<QuarantineRecord> = records
+        .into_iter()
+        .filter(|r| !r.original.trim().is_empty() && Path::new(&r.quarantined).is_file())
+        .collect();
+    if active.len() > 100 {
+        let start = active.len() - 100;
+        active = active.split_off(start);
+    }
+    active
 }
 
 fn write_quarantine_manifest(qdir: &Path, records: &[QuarantineRecord]) -> Result<()> {
@@ -2681,6 +2698,35 @@ mod tests {
 
         // Bersihkan file karantina test via restore lalu hapus dir
         let _ = do_restore(&sample.to_string_lossy());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn active_quarantine_records_filters_missing_files_and_caps() {
+        let dir = std::env::temp_dir().join("soar-test-active-qmanifest");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let existing_q = dir.join("malware.bin.1700000000.1.quarantined");
+        std::fs::write(&existing_q, b"MALWARE").unwrap();
+
+        let records = vec![
+            QuarantineRecord {
+                quarantined: existing_q.to_string_lossy().to_string(),
+                original: "/home/ravi/Downloads/malware.bin".to_string(),
+                timestamp: 1700000000,
+            },
+            QuarantineRecord {
+                quarantined: dir.join("already-deleted.quarantined").to_string_lossy().to_string(),
+                original: "/home/ravi/Downloads/gone.bin".to_string(),
+                timestamp: 1700000001,
+            },
+        ];
+        write_quarantine_manifest(&dir, &records).unwrap();
+
+        let active = collect_active_quarantine_records(&dir);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].original, "/home/ravi/Downloads/malware.bin");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

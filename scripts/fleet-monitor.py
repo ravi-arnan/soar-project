@@ -5535,6 +5535,8 @@ class Handler(BaseHTTPRequestHandler):
                         "ram_gb": j.get("ram_gb", {}),
                     }
                 _save_state()
+                if "quarantined_files" in j and isinstance(j.get("quarantined_files"), list):
+                    _fleet_soc.sync_agent_quarantine_manifest(_db, hid, j.get("quarantined_files"))
                 try:
                     cpu = float(j.get("cpu_pct", 0) or 0)
                 except (TypeError, ValueError):
@@ -6575,13 +6577,15 @@ class Handler(BaseHTTPRequestHandler):
                                     note=f"Active Response {ack_action} berhasil dieksekusi",
                                     updated_by=f"agent:{aid}",
                                 )
-                            elif ack_action == "restore":
+                            elif ack_action in ("restore", "unquarantine"):
                                 _fleet_soc.promote_contained_to_resolved(
                                     _db,
                                     matched_keys,
                                     note=f"Berkas dipulihkan oleh agent:{aid}",
                                     updated_by=f"agent:{aid}",
                                 )
+                    if ack_action in ("restore", "unquarantine") and ack_target:
+                        _fleet_soc.remove_agent_quarantine_manifest(_db, aid, ack_target)
                 _record_audit(
                     "command.ack",
                     target=f"{aid}:{updated.get('action', '')}",
