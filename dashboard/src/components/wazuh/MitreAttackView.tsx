@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { WuiIcon } from '../wui/WuiIcon';
 import { WuiBadge, WuiPanel } from '../wui/WuiPrimitives';
 import { useEventHistory } from '@/lib/fleet';
+import type { FleetHealth } from '@/lib/fleet';
 
 interface TechniqueItem {
   id: string;
@@ -125,6 +126,30 @@ const TACTICS_MATRIX: TacticColumn[] = [
         count: 1,
         playbooks: ['Health Monitor'],
       },
+      {
+        id: 'T1490',
+        name: 'Inhibit System Recovery',
+        count: 2,
+        playbooks: ['Deteksi Ransomware & Persistence'],
+      },
+    ],
+  },
+  {
+    id: 'TA0003',
+    name: 'Persistence',
+    techniques: [
+      {
+        id: 'T1547.001',
+        name: 'Registry Run Keys / Startup',
+        count: 2,
+        playbooks: ['Deteksi Ransomware & Persistence'],
+      },
+      {
+        id: 'T1053.005',
+        name: 'Scheduled Task Creation',
+        count: 2,
+        playbooks: ['Deteksi Ransomware & Persistence'],
+      },
     ],
   },
 ];
@@ -183,20 +208,42 @@ const PLAYBOOK_MAP: Array<{
     techniques: [{ id: 'T1484', name: 'Domain Policy Modification', count: 3 }],
   },
   {
+    playbook: 'Deteksi Ransomware & Persistence (H6)',
+    phase: 'Impact & Persistence (Sysmon)',
+    techniques: [
+      { id: 'T1490', name: 'Inhibit System Recovery (110039-110040)', count: 2 },
+      { id: 'T1547.001', name: 'Registry Run Keys Autostart (110041-110042)', count: 2 },
+      { id: 'T1053.005', name: 'Scheduled Task Creation (110043-110044)', count: 2 },
+    ],
+  },
+  {
     playbook: 'Health Monitor',
     phase: 'Impact (availability)',
     techniques: [{ id: 'T1499', name: 'Endpoint DoS (monitoring)', count: 1 }],
   },
 ];
 
+interface MitreHitRow {
+  technique_id: string;
+  count: number;
+  max_level?: number;
+}
+
 export function MitreAttackView({
+  health,
   onSelectTechnique,
 }: {
+  health?: FleetHealth | null;
   onSelectTechnique?: (techniqueId: string) => void;
 } = {}) {
   const [activeTab, setActiveTab] = useState<'matrix' | 'playbooks'>('matrix');
+  const [indexerHits, setIndexerHits] = useState<{
+    source: string;
+    totalEvents: number;
+    counts: Map<string, number>;
+  } | null>(null);
 
-  // Hit teknik live dari riwayat 30 hari terakhir (bukan angka statis)
+  // Hit teknik live dari riwayat 30 hari terakhir (sumber utama: /api/mitre/hits -> soar-indexer-rs)
   const [sinceIso] = useState(() => new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString());
   const historyQuery = useMemo(
     () => ({ since: sinceIso, limit: 500, source: 'all' as const }),
@@ -204,7 +251,47 @@ export function MitreAttackView({
   );
   const { events: liveEvents } = useEventHistory(historyQuery, 60_000);
 
-  const liveCounts = useMemo(() => {
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+    async function loadHits() {
+      try {
+        const res = await fetch(
+          `/api/mitre/hits?since=${encodeURIComponent(sinceIso)}&limit=100`,
+          { signal: controller.signal, cache: 'no-store' }
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          source?: string;
+          total_events?: number;
+          techniques?: MitreHitRow[];
+        };
+        if (cancelled || !Array.isArray(data.techniques)) return;
+        const counts = new Map<string, number>();
+        for (const t of data.techniques) {
+          if (t?.technique_id) {
+            counts.set(t.technique_id.toUpperCase(), Number(t.count || 0));
+          }
+        }
+        setIndexerHits({
+          source: data.source || 'soar-indexer',
+          totalEvents: Number(data.total_events || 0),
+          counts,
+        });
+      } catch {
+        // Fallback ke ringkasan client-side dari useEventHistory bila endpoint gagal
+      }
+    }
+    loadHits();
+    const timer = setInterval(loadHits, 60_000);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [sinceIso]);
+
+  const fallbackCounts = useMemo(() => {
     const counts = new Map<string, number>();
     const techRe = /\bT1\d{3}(?:\.\d{3})?\b/gi;
     for (const ev of liveEvents) {
@@ -216,6 +303,16 @@ export function MitreAttackView({
     }
     return counts;
   }, [liveEvents]);
+
+  const liveCounts = indexerHits ? indexerHits.counts : fallbackCounts;
+  const isNativeCore = health?.wazuh_enabled === false;
+  const sourceLabel = indexerHits
+    ? indexerHits.source === 'soar-indexer'
+      ? isNativeCore
+        ? 'soar-indexer-rs'
+        : 'Indexer'
+      : 'SQLite SOAR fallback'
+    : 'Client sample (500)';
 
   const totalTech = new Set(
     PLAYBOOK_MAP.flatMap((p) => p.techniques.map((t) => t.id))
@@ -292,7 +389,7 @@ export function MitreAttackView({
       {/* VIEW 1: Enterprise Matrix Grid */}
       {activeTab === 'matrix' && (
         <WuiPanel bodyClassName="p-4 overflow-x-auto">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 min-w-[800px]">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 min-w-[920px]">
             {TACTICS_MATRIX.map((tac) => (
               <div
                 key={tac.id}
@@ -349,8 +446,12 @@ export function MitreAttackView({
             ))}
           </div>
 
-          <div className="flex items-center justify-between border-t border-[#E9EDF3] mt-4 pt-3 text-[11px] text-[#535966]">
-            <span>Hit live 30 hari terakhir: {totalLiveHits} deteksi terpetakan (klik teknik untuk drill-down ke Security Events).</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E9EDF3] mt-4 pt-3 text-[11px] text-[#535966]">
+            <span>
+              Hit live 30 hari terakhir: {totalLiveHits.toLocaleString('en-US')} deteksi terpetakan
+              {indexerHits ? ` (${indexerHits.totalEvents.toLocaleString('en-US')} event bermitre)` : ''} · sumber:{' '}
+              <span className="font-mono text-[#1A1C21]">{sourceLabel}</span>
+            </span>
             <span className="text-[#69707D] font-mono">MITRE ATT&amp;CK v14.1 Enterprise Matrix</span>
           </div>
         </WuiPanel>

@@ -54,6 +54,13 @@ N8N_WEBHOOK_PHISHING = os.getenv(
     "N8N_WEBHOOK_PHISHING", "http://localhost:5678/webhook/wazuh-phishing"
 )
 FLEET_EVENTS_URL = os.getenv("FLEET_EVENTS_URL", "http://localhost:8080/api/events")
+FLEET_BASE_URL = os.getenv(
+    "FLEET_BASE_URL",
+    FLEET_EVENTS_URL.rsplit("/api/events", 1)[0] if "/api/events" in FLEET_EVENTS_URL else "http://localhost:8080",
+)
+SOAR_INDEXER_URL = os.getenv("SOAR_INDEXER_URL", "http://127.0.0.1:9200").rstrip("/")
+SOAR_INDEXER_USER = os.getenv("SOAR_INDEXER_USER", "")
+SOAR_INDEXER_PASS = os.getenv("SOAR_INDEXER_PASS", "")
 FLEET_COMMAND_TOKEN = os.getenv("FLEET_COMMAND_TOKEN", "")
 N8N_WEBHOOK_SECRET = os.getenv("N8N_WEBHOOK_SECRET", "")
 N8N_WEBHOOK_CALLBACK = os.getenv("N8N_WEBHOOK_CALLBACK", "")
@@ -750,6 +757,150 @@ def bench_fn_rate(n, poll_timeout=60):
     return summary
 
 
+# ─── Mode: Native Rust SOAR Core (H6) ─────────────────────────────────
+
+
+def _indexer_headers():
+    headers = {"Content-Type": "application/json"}
+    if SOAR_INDEXER_PASS:
+        auth = base64.b64encode(f"{SOAR_INDEXER_USER}:{SOAR_INDEXER_PASS}".encode()).decode()
+        headers["Authorization"] = f"Basic {auth}"
+    return headers
+
+
+def _measure_queries(label, fn, n):
+    samples = []
+    errors = 0
+    for _ in range(n):
+        ok, elapsed_ms = fn()
+        samples.append(elapsed_ms)
+        if not ok:
+            errors += 1
+    st = stats_summary(samples, label)
+    st["unit"] = "ms"
+    st["errors"] = errors
+    print_table(st, "ms")
+    return st
+
+
+def bench_native_core(n, concurrency=5):
+    """Benchmark non-destruktif terhadap Native Rust SOAR Core (soar-indexer-rs & fleet-monitor)."""
+    print(f"[native-core] N={n}, concurrency={concurrency}, indexer={SOAR_INDEXER_URL}", file=sys.stderr)
+    idx_headers = _indexer_headers()
+    health_data, _ = http_json(f"{SOAR_INDEXER_URL}/healthz", timeout=10)
+    docs_count = health_data.get("docs") if isinstance(health_data, dict) else None
+
+    recent_dsl = {
+        "size": 20,
+        "sort": [{"@timestamp": {"order": "desc"}}],
+        "query": {"match_all": {}},
+    }
+    agg_dsl = {
+        "size": 0,
+        "query": {
+            "range": {
+                "@timestamp": {
+                    "gte": "now-30d/d",
+                    "lte": "now",
+                }
+            }
+        },
+        "aggs": {
+            "by_sev": {
+                "filters": {
+                    "filters": {
+                        "critical": {"range": {"rule.level": {"gte": 12}}},
+                        "high": {"range": {"rule.level": {"gte": 10, "lt": 12}}},
+                        "medium": {"range": {"rule.level": {"gte": 7, "lt": 10}}},
+                    }
+                }
+            },
+            "daily": {
+                "date_histogram": {
+                    "field": "@timestamp",
+                    "calendar_interval": "day",
+                    "time_zone": "+08:00",
+                }
+            },
+            "top_rules": {"terms": {"field": "rule.id", "size": 5}},
+        },
+    }
+
+    workloads = {}
+    workloads["indexer_healthz"] = _measure_queries(
+        "soar-indexer-rs GET /healthz",
+        lambda: (isinstance((r := http_json(f"{SOAR_INDEXER_URL}/healthz", timeout=10))[0], dict) and not r[0].get("error"), r[1]),
+        n,
+    )
+    workloads["indexer_recent_20"] = _measure_queries(
+        "soar-indexer-rs POST _search (match_all size=20)",
+        lambda: (isinstance((r := http_json(f"{SOAR_INDEXER_URL}/wazuh-alerts-*/_search", method="POST", payload=recent_dsl, headers=idx_headers, timeout=30))[0], dict) and not r[0].get("error"), r[1]),
+        n,
+    )
+    workloads["indexer_agg_30d"] = _measure_queries(
+        "soar-indexer-rs POST _search (30d covering agg + date_histogram)",
+        lambda: (isinstance((r := http_json(f"{SOAR_INDEXER_URL}/wazuh-alerts-*/_search", method="POST", payload=agg_dsl, headers=idx_headers, timeout=30))[0], dict) and not r[0].get("error"), r[1]),
+        n,
+    )
+    workloads["indexer_mitre_hits"] = _measure_queries(
+        "soar-indexer-rs GET /api/mitre/hits",
+        lambda: (isinstance((r := http_json(f"{SOAR_INDEXER_URL}/api/mitre/hits?limit=50", headers=idx_headers, timeout=30))[0], dict) and not r[0].get("error"), r[1]),
+        n,
+    )
+
+    if FLEET_COMMAND_TOKEN:
+        fleet_headers = {"Authorization": f"Bearer {FLEET_COMMAND_TOKEN}"}
+        workloads["fleet_history_30d"] = _measure_queries(
+            "fleet-monitor GET /api/events/history?period=30d&limit=50",
+            lambda: (isinstance((r := http_json(f"{FLEET_BASE_URL}/api/events/history?period=30d&limit=50", headers=fleet_headers, timeout=30))[0], dict) and not r[0].get("error"), r[1]),
+            n,
+        )
+        workloads["fleet_mitre_hits"] = _measure_queries(
+            "fleet-monitor GET /api/mitre/hits?limit=50",
+            lambda: (isinstance((r := http_json(f"{FLEET_BASE_URL}/api/mitre/hits?limit=50", headers=fleet_headers, timeout=30))[0], dict) and not r[0].get("error"), r[1]),
+            n,
+        )
+
+    # Concurrent read throughput test on soar-indexer-rs
+    conc_latencies = []
+    conc_errors = 0
+    wall0 = time.monotonic()
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        futs = [
+            pool.submit(
+                http_json,
+                f"{SOAR_INDEXER_URL}/wazuh-alerts-*/_search",
+                "POST",
+                recent_dsl,
+                idx_headers,
+                30,
+            )
+            for _ in range(n)
+        ]
+        for fut in as_completed(futs):
+            resp, ms = fut.result()
+            conc_latencies.append(ms)
+            if isinstance(resp, dict) and resp.get("error"):
+                conc_errors += 1
+    wall_ms = (time.monotonic() - wall0) * 1000
+    conc_stats = stats_summary(conc_latencies, f"soar-indexer-rs Concurrent Read (concurrency={concurrency})")
+    conc_stats["unit"] = "ms"
+    conc_stats["errors"] = conc_errors
+    conc_stats["wall_total_ms"] = round(wall_ms, 2)
+    conc_stats["throughput_per_sec"] = round(n / (wall_ms / 1000), 2) if wall_ms > 0 else 0
+    print_table(conc_stats, "ms")
+    print(f"  Throughput baca: {conc_stats['throughput_per_sec']:.2f} query/detik\n", file=sys.stderr)
+
+    return {
+        "mode": "native_core",
+        "indexer_url": SOAR_INDEXER_URL,
+        "indexed_docs": docs_count,
+        "engine": health_data.get("engine") if isinstance(health_data, dict) else "unknown",
+        "workloads": workloads,
+        "concurrent_read": conc_stats,
+    }
+
+
 # ─── Mode: All ─────────────────────────────────────────────────────────
 
 
@@ -786,6 +937,7 @@ def main():
             "load",
             "vt-cold",
             "fn-rate",
+            "native-core",
             "all",
         ],
         default="all",
@@ -820,6 +972,8 @@ def main():
         result = bench_vt_cold(args.n, args.delay)
     elif args.mode == "fn-rate":
         result = bench_fn_rate(args.n)
+    elif args.mode == "native-core":
+        result = bench_native_core(args.n, args.concurrency)
     else:
         result = bench_all(args.n, args.delay, args.concurrency)
 

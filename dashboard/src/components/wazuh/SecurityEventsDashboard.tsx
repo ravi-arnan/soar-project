@@ -24,6 +24,7 @@ import { postCommand } from '@/lib/commands';
 import type {
   EventHistoryQuery,
   FleetEvent,
+  FleetHealth,
   HistorySource,
   PeriodPreset,
   PeriodValue,
@@ -32,6 +33,7 @@ import type {
 export type SecurityEventsTabId = 'dashboard' | 'events' | 'quarantine' | 'commands' | 'audit';
 
 interface SecurityEventsDashboardProps {
+  health?: FleetHealth | null;
   onSelectAgent?: (agentId: string) => void;
   /** Buka view Agents (opsional; tombol Explore agent disembunyikan bila tak ada). */
   onOpenAgents?: () => void;
@@ -64,6 +66,15 @@ function getMitreBadge(ruleId: string, description: string) {
   if (r === '100002' || r === '100001' || d.includes('phishing')) {
     return { id: 'T1566.002', name: 'Phishing', bg: 'bg-[#EBF5FB]', text: 'text-[#006BB4]' };
   }
+  if (r === '110039' || r === '110040' || d.includes('shadow') || d.includes('recovery')) {
+    return { id: 'T1490', name: 'Inhibit Recovery', bg: 'bg-[#FDE8E8]', text: 'text-[#BD271E]' };
+  }
+  if (r === '110041' || r === '110042' || d.includes('currentversion\\run') || d.includes('autostart')) {
+    return { id: 'T1547.001', name: 'Persistence', bg: 'bg-[#FEF3C7]', text: 'text-[#B45309]' };
+  }
+  if (r === '110043' || r === '110044' || d.includes('schtasks')) {
+    return { id: 'T1053.005', name: 'Scheduled Task', bg: 'bg-[#FEF3C7]', text: 'text-[#B45309]' };
+  }
   if (r.startsWith('1100') || d.includes('powershell') || d.includes('lolbin') || d.includes('cmd.exe')) {
     return { id: 'T1059.001', name: 'Command & Script', bg: 'bg-[#F3E8FF]', text: 'text-[#7E22CE]' };
   }
@@ -74,6 +85,7 @@ function getMitreBadge(ruleId: string, description: string) {
 }
 
 export function SecurityEventsDashboard({
+  health,
   onSelectAgent,
   onOpenAgents,
   onRefresh,
@@ -84,6 +96,7 @@ export function SecurityEventsDashboard({
   initialPeriod,
   initialSource,
 }: SecurityEventsDashboardProps) {
+  const isNativeCore = health?.wazuh_enabled === false;
   const { user } = useAuth();
   const canWrite = user?.role === 'admin' || user?.role === 'analyst';
   const [activeTab, setActiveTab] = useState<SecurityEventsTabId>(
@@ -521,6 +534,7 @@ export function SecurityEventsDashboard({
             onChange={handlePeriod}
             source={source}
             onSourceChange={handleSource}
+            isNativeCore={isNativeCore}
           />
         }
       />
@@ -528,8 +542,8 @@ export function SecurityEventsDashboard({
       {/* Status sumber riwayat & filter Triage */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8A94A6] -mt-2">
         <div>
-          Riwayat: {total.toLocaleString('en-US')} event · pipeline SOAR {sources.soar} ·
-          Wazuh {sources.wazuh}
+          Riwayat: {total.toLocaleString('en-US')} event · pipeline SOAR {sources.soar.toLocaleString('en-US')} ·{' '}
+          {isNativeCore ? 'SOAR Indexer (soar-indexer-rs)' : 'Wazuh'} {sources.wazuh.toLocaleString('en-US')}
           {indexerMatched !== null && indexerMatched > sources.wazuh && (
             <span className="text-[#B25E09]">
               {' '}(dari {indexerMatched.toLocaleString('en-US')} yang cocok)
@@ -1024,7 +1038,7 @@ export function SecurityEventsDashboard({
                               : 'bg-[#EBF5FB] text-[#006BB4]'
                           }`}
                         >
-                          {row.source === 'wazuh' ? 'Wazuh' : 'SOAR'}
+                          {row.source === 'wazuh' ? (isNativeCore ? 'Indexer' : 'Wazuh') : 'SOAR'}
                         </span>
                       </td>
                       <td className="py-2 px-3 font-medium">

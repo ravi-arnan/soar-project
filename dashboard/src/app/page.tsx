@@ -444,6 +444,7 @@ function AuthenticatedDashboard({ userRole }: { userRole: 'admin' | 'analyst' | 
 
         {currentView === 'security-events' && (
           <SecurityEventsDashboard
+            health={health}
             onSelectAgent={handleSelectAgent}
             onOpenAgents={() => setCurrentView('agents')}
             onRefresh={refresh}
@@ -503,6 +504,7 @@ function AuthenticatedDashboard({ userRole }: { userRole: 'admin' | 'analyst' | 
 
         {currentView === 'mitre' && (
           <MitreAttackView
+            health={health}
             onSelectTechnique={() =>
               handleNavigate('security-events', { tab: 'events', period: '30d', source: 'all' })
             }

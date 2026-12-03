@@ -12,11 +12,13 @@ const PRESETS: Array<{ label: string; value: PeriodPreset }> = [
   { label: 'Custom rentang', value: 'custom' },
 ];
 
-const SOURCES: Array<{ label: string; value: HistorySource }> = [
-  { label: 'Semua sumber', value: 'all' },
-  { label: 'Pipeline SOAR', value: 'soar' },
-  { label: 'Wazuh (indexer)', value: 'wazuh' },
-];
+function sourceOptions(isNativeCore?: boolean): Array<{ label: string; value: HistorySource }> {
+  return [
+    { label: 'Semua sumber', value: 'all' },
+    { label: 'Pipeline SOAR', value: 'soar' },
+    { label: isNativeCore ? 'SOAR Indexer (Rust)' : 'Wazuh (indexer)', value: 'wazuh' },
+  ];
+}
 
 interface PeriodFilterProps {
   value: PeriodValue;
@@ -24,6 +26,8 @@ interface PeriodFilterProps {
   /** Filter sumber riwayat (opsional). */
   source?: HistorySource;
   onSourceChange?: (source: HistorySource) => void;
+  /** True saat engine indexer aktif menggunakan soar-indexer-rs (WAZUH_ENABLED=false). */
+  isNativeCore?: boolean;
 }
 
 function dateInputValue(iso: string | null): string {
@@ -42,7 +46,7 @@ function dayEndIso(date: string): string | null {
  * Kontrol periode bersama (preset 24j/7h/30h/90h/Semua + rentang custom).
  * Dipakai semua view event supaya konsisten.
  */
-export function PeriodFilter({ value, onChange, source, onSourceChange }: PeriodFilterProps) {
+export function PeriodFilter({ value, onChange, source, onSourceChange, isNativeCore }: PeriodFilterProps) {
   const setPreset = (preset: PeriodPreset) => {
     if (preset === 'custom') {
       onChange({ ...value, preset });
@@ -93,7 +97,7 @@ export function PeriodFilter({ value, onChange, source, onSourceChange }: Period
           title="Sumber riwayat"
           className="h-9 bg-white border border-[#D3DAE6] rounded px-2 text-[13px] text-[#1A1C21] outline-none cursor-pointer"
         >
-          {SOURCES.map((s) => (
+          {sourceOptions(isNativeCore).map((s) => (
             <option key={s.value} value={s.value}>
               {s.label}
             </option>

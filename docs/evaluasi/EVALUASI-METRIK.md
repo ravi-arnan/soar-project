@@ -328,3 +328,36 @@ Pengukuran dieksekusi melalui `scripts/benchmark-llm-consistency.py` terhadap 7 
 
 Detail data pengujian mentah: `docs/evaluasi/bench-llm-consistency-20261022.json`
 
+## 14. Evaluasi Native Rust SOAR Core vs Wazuh Stack (H6 Cutover, 2026-12-03)
+
+Sebagai bagian dari modernisasi arsitektur (Roadmap H6), mesin korelasi dan indexing berbasis OpenSearch/Wazuh (`wazuh.indexer` + `wazuh.manager` + `wazuh.dashboard`, `WAZUH_ENABLED=true`) diuji dan di-cutover ke **Native Rust SOAR Core** (`soar-agent` v0.4.0 dengan modul Sysmon `process_chain.rs` dan `soar-indexer-rs` berbasis Axum + SQLite WAL/FTS5, `WAZUH_ENABLED=false`) pada server produksi Debian (8 GiB RAM).
+
+### 14.1 Perbandingan Konsumsi Memori (Before vs After Cutover)
+
+| Komponen / Metrik Memori | Mode Wazuh Stack (`4.14.8`) | Mode Native Rust Core (`H6 Live`) | Efisiensi |
+|---|---|---|---|
+| **Total Host RAM Used (`free -m`)** | 4.562 MiB | 1.844 - 1.977 MiB | Hemat **~2,58 - 2,72 GiB (~57%)** |
+| **Indexer (`wazuh.indexer` vs `soar-indexer-rs`)** | ~1,38 - 1,56 GiB (JVM Heap + OpenSearch) | **39,57 MiB** (SQLite WAL 1,9 GiB, 441.132 dok) | Turun **~97,5%** |
+| **Detection Engine (`wazuh.manager`)** | ~1,04 GiB | **0 MiB** (dipindah ke `soar-agent` Rust edge + `process_chain.rs`) | Tereliminasi di server |
+| **Legacy UI (`wazuh.dashboard`)** | ~164 MiB | **0 MiB** (digantikan `fleet-dashboard` 59,57 MiB) | Tereliminasi |
+| **Control Plane + Automation + Aux (8 container aktif)** | >3,2 GiB | **~671,6 MiB** (`n8n` 472,3 MiB, dashboard 59,57 MiB, monitor 41,81 MiB, indexer 39,57 MiB, MISP 17,78 MiB, tg-poller 14,79 MiB, health 13,4 MiB, alert-log 12,35 MiB) | Ruang headroom server naik dari ~41% ke **~75%** |
+
+### 14.2 Benchmark Latensi Query & Throughput (`N=30`, 441.132 Dokumen)
+
+Pengujian non-destruktif dieksekusi langsung di `ravi-debian` menggunakan `scripts/benchmark-soar.py --mode native-core --n 30 --concurrency 5` (seluruh 7 skenario mencatat **0 error**):
+
+| Workload Pengujian | N | Rata-rata | Median | Min - Maks | P95 | P99 |
+|---|---|---|---|---|---|---|
+| `soar-indexer-rs` `GET /healthz` | 30 | 1,31 ms | 1,28 ms | 1,17 - 1,57 ms | 1,51 ms | 1,57 ms |
+| `soar-indexer-rs` `POST /wazuh-alerts-*/_search` (`match_all`, `size=20`) | 30 | 118,42 ms | **79,89 ms** | 78,83 - 1.198,48 ms | 86,37 ms | 1.198,48 ms |
+| `soar-indexer-rs` `POST _search` (30d covering agg + `date_histogram`) | 30 | 4,97 ms | **4,92 ms** | 4,80 - 5,32 ms | 5,32 ms | 5,32 ms |
+| `soar-indexer-rs` `GET /api/mitre/hits` | 30 | 1.158,59 ms | 1.153,45 ms | 1.126,20 - 1.229,00 ms | 1.202,18 ms | 1.229,00 ms |
+| `fleet-monitor` `GET /api/events/history?period=30d&limit=50` (merge SQLite+Indexer) | 30 | 1.500,0 ms | **1.493,7 ms** | 1.461,5 - 1.581,4 ms | 1.565,0 ms | 1.581,4 ms |
+| `fleet-monitor` `GET /api/mitre/hits?limit=50` | 30 | 1.153,7 ms | 1.146,6 ms | 1.124,2 - 1.230,8 ms | 1.224,2 ms | 1.230,8 ms |
+| **Concurrent Read** `soar-indexer-rs` (`concurrency=5`) | 30 | 377,32 ms | 403,53 ms | 81,38 - 418,19 ms | 413,15 ms | 418,19 ms |
+
+* **Throughput Baca Paralel (`concurrency=5`)**: **12,34 query/detik** pada korpus aktif 441.132 dokumen tanpa saturasi CPU maupun swap.
+* **Latensi Siklus Mitigasi Active Response Endpoint (`soar-agent` v0.4.0)**: uji live command `quarantine` dan `restore` pada endpoint `009 nixbox` menyelesaikan eksekusi lokal + `POST /api/commands/ack` hingga berstatus `succeeded` di SQLite server dalam **14 ms** (karantina) dan **20 ms** (restore) sejak command diterima agent (`delivered_at -> completed_at`), dengan sinkronisasi manifest Quarantine Vault (`manifest.json` -> `agent_quarantine_manifest`) otomatis lewat heartbeat.
+
+Detail data pengujian mentah: `docs/evaluasi/bench-native-core-20261203.json`
+
