@@ -33,29 +33,63 @@ interface CreatedKeyResponse {
   rotated_from?: string;
 }
 
-const AI_AGENT_SETUP_PROMPT = `Kamu adalah AI Security Operations Agent yang terhubung ke SOAR Fleet Control Plane.
+function buildAiAgentSetupPrompt(opts?: {
+  token?: string;
+  keyName?: string;
+  scopes?: string[];
+  origin?: string;
+}): string {
+  const token = opts?.token || '<SOAR_API_KEY>';
+  const origin = (opts?.origin || 'https://soar.raviarnan.dev').replace(/\/+$/, '');
+  const scopes = opts?.scopes && opts.scopes.length > 0
+    ? opts.scopes
+    : ['read:fleet', 'read:intel', 'write:investigations', 'write:actions'];
+  const nameLine = opts?.keyName ? `\nNama Key: ${opts.keyName}` : '';
 
-1. Konfigurasi Autentikasi & Endpoint:
-   - Simpan API Key di environment variable / secret manager (contoh: SOAR_API_KEY), jangan pernah hardcode di kode sumber.
-   - Base URL: gunakan SOAR_API_URL dari konfigurasi server Anda (contoh: https://soar.example.com).
-   - Sertakan header di setiap HTTP request:
-     Authorization: Bearer <SOAR_API_KEY>
+  const endpoints: string[] = [];
+  if (scopes.includes('read:fleet')) {
+    endpoints.push(`   - [read:fleet] GET ${origin}/api/fleet`);
+    endpoints.push('     Cek status armada endpoint, agent_id, OS, IP, dan metrik CPU/RAM.');
+  }
+  if (scopes.includes('read:intel')) {
+    endpoints.push(`   - [read:intel] GET ${origin}/api/events/history?limit=20&severity=CRITICAL,HIGH`);
+    endpoints.push('     Ambil riwayat deteksi ancaman, SHA-256 hash, MITRE ATT&CK, dan reasoning AI.');
+  }
+  if (scopes.includes('write:investigations') || scopes.includes('write:actions')) {
+    endpoints.push(`   - [investigations] GET/POST ${origin}/api/investigations`);
+    endpoints.push('     Baca/simpan laporan investigasi agar tampil di tab Investigasi AI Agent.');
+  }
+  if (scopes.includes('write:actions')) {
+    endpoints.push(`   - [write:actions] POST ${origin}/api/commands (Content-Type: application/json)`);
+    endpoints.push('     Body: {"agent_id":"<id>","action":"quarantine|sinkhole|unsinkhole|scan|restore","target":"<path_absolut_atau_domain>"}');
+  }
 
-2. Daftar Endpoint & Scope yang Tersedia:
-   - [read:fleet]  GET /api/fleet
-     Melihat status kesehatan fleet, daftar agent terdaftar, agent_id, OS, dan IP.
-   - [read:intel]  GET /api/events/history?limit=20&severity=CRITICAL,HIGH
-     Mengambil riwayat alert FIM/Wazuh, SHA-256 hash, dan analisis reasoning.
-   - [write:investigations]  GET /api/investigations & POST /api/investigations
-     Membaca & menyimpan laporan investigasi AI Agent (MCP) agar tampil terpisah di tab 'Investigasi AI Agent' pada halaman Threat Intelligence.
-   - [write:actions] POST /api/commands (Content-Type: application/json)
-     Body: {"agent_id":"<id>","action":"quarantine|sinkhole|unsinkhole|scan|restore","target":"<path_absolut_atau_domain>"}
+  return `Tolong hubungkan workspace/lingkungan ini ke SOAR Fleet Control Plane menggunakan kredensial API Key berikut (jangan commit kredensial ke Git):${nameLine}
+SOAR_API_URL="${origin}"
+SOAR_API_KEY="${token}"
+Scopes aktif: ${scopes.join(', ')}
 
-3. Aturan Operasional & Keamanan:
-   - Selalu lakukan GET /api/fleet dan GET /api/events/history lebih dulu untuk memverifikasi agent_id, severity, dan target sebelum menjalankan aksi.
-   - Dilarang mengeksekusi quarantine pada event berkategori INFO atau berstatus Benign.
-   - Validasi bahwa target quarantine/scan/restore adalah path absolut tanpa traversal, dan target sinkhole adalah domain valid.
-   - Minta konfirmasi operator sebelum memanggil POST /api/commands, kecuali untuk eskalasi otomatis insiden CRITICAL yang sudah disetujui.`;
+Langkah setup yang harus kamu lakukan:
+1. Simpan SOAR_API_URL dan SOAR_API_KEY di environment variable, shell profile, .env lokal (ter-ignore Git), atau konfigurasi MCP client aktif (Claude Code / Codex / Cursor / OpenCode / Antigravity):
+   - Jika memakai MCP SOAR repo (scripts/soar_mcp_server.py), set env server MCP:
+     SOAR_API_URL="${origin}"
+     SOAR_API_KEY="${token}"
+   - Jika memakai HTTP REST langsung, kirim header di setiap request:
+     Authorization: Bearer ${token}
+
+2. Verifikasi koneksi sekarang dengan menjalankan pengecekan read-only:
+   curl -fsS -H "Authorization: Bearer ${token}" "${origin}/api/${scopes.includes('read:fleet') ? 'fleet' : 'events/history?limit=1'}"
+
+3. Endpoint yang diizinkan untuk key ini:
+${endpoints.join('\n')}
+
+4. Aturan operasional & keamanan:
+   - Selalu verifikasi agent_id, severity, dan target via GET /api/fleet atau GET /api/events/history sebelum aksi mitigasi.
+   - Dilarang mengeksekusi quarantine pada event INFO/Benign atau di luar path watch root.
+   - Minta konfirmasi operator sebelum memanggil POST /api/commands pada target produksi.`;
+}
+
+const AI_AGENT_SETUP_PROMPT = buildAiAgentSetupPrompt();
 
 export function ApiKeysView() {
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
@@ -105,6 +139,8 @@ export function ApiKeysView() {
   // State one-time reveal
   const [revealedKey, setRevealedKey] = useState<CreatedKeyResponse | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [showPromptPreview, setShowPromptPreview] = useState(false);
 
   // State revoke & rotate
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -289,6 +325,9 @@ export function ApiKeysView() {
       }
 
       const created: CreatedKeyResponse = await res.json();
+      setCopiedToken(false);
+      setCopiedPrompt(false);
+      setShowPromptPreview(false);
       setRevealedKey(created);
       setIsCreateModalOpen(false);
       setKeyName('');
@@ -357,6 +396,8 @@ export function ApiKeysView() {
       const rotated: CreatedKeyResponse = await res.json();
       setRotateTarget(null);
       setCopiedToken(false);
+      setCopiedPrompt(false);
+      setShowPromptPreview(false);
       setRevealedKey(rotated);
       loadKeys();
     } catch (err: unknown) {
@@ -374,6 +415,26 @@ export function ApiKeysView() {
       setTimeout(() => setCopiedToken(false), 2000);
     });
   };
+
+  const handleCopySetupPrompt = (text: string) => {
+    if (!navigator?.clipboard) return;
+    navigator.clipboard.writeText(text).then(() => {
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 2200);
+    });
+  };
+
+  const closeRevealModal = () => {
+    setRevealedKey(null);
+    setCopiedToken(false);
+    setCopiedPrompt(false);
+    setShowPromptPreview(false);
+  };
+
+  const liveOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://soar.raviarnan.dev';
 
   const visibleKeys = keys.filter((k) => !k.revoked);
   const activeKeysCount = visibleKeys.length;
@@ -794,7 +855,14 @@ export function ApiKeysView() {
       )}
 
       {/* Modal One-Time Reveal */}
-      {revealedKey && (
+      {revealedKey && (() => {
+        const readyPrompt = buildAiAgentSetupPrompt({
+          token: revealedKey.token,
+          keyName: revealedKey.name,
+          scopes: revealedKey.scopes,
+          origin: liveOrigin,
+        });
+        return (
         <WuiModal
           title={
             <>
@@ -802,12 +870,12 @@ export function ApiKeysView() {
               <span>{revealedKey.rotated_from ? 'API Key Berhasil Dirotate' : 'API Key Berhasil Dibuat'}</span>
             </>
           }
-          maxWidth="max-w-lg"
-          onClose={() => setRevealedKey(null)}
+          maxWidth="max-w-xl"
+          onClose={closeRevealModal}
           footer={
             <button
               type="button"
-              onClick={() => setRevealedKey(null)}
+              onClick={closeRevealModal}
               className="px-4 py-1.5 text-[12px] font-medium text-white bg-[#006BB4] hover:bg-[#00538C] rounded-[4px] transition cursor-pointer"
             >
               Selesai &amp; Tutup
@@ -816,7 +884,7 @@ export function ApiKeysView() {
         >
           <div className="space-y-4">
             <WuiCallOut tone="warning">
-              <strong>Penting:</strong> Salin API Key di bawah ini sekarang. Demi keamanan, token rahasia ini tidak akan ditampilkan lagi setelah dialog ditutup.
+              <strong>Penting:</strong> Salin API Key atau AI Setup Prompt di bawah ini sekarang. Demi keamanan, token rahasia ini tidak akan ditampilkan lagi setelah dialog ditutup.
             </WuiCallOut>
 
             <div className="space-y-1.5">
@@ -831,7 +899,7 @@ export function ApiKeysView() {
                   type="button"
                   onClick={() => handleCopyModalToken(revealedKey.token)}
                   className="p-1.5 rounded-[4px] bg-white border border-[#D3DAE6] text-[#535966] hover:text-[#006BB4] hover:border-[#006BB4] transition shrink-0 cursor-pointer"
-                  title="Salin ke clipboard"
+                  title="Salin API Key ke clipboard"
                 >
                   {copiedToken ? (
                     <WuiIcon type="check" size="m" className="text-[#017D73]" />
@@ -841,9 +909,75 @@ export function ApiKeysView() {
                 </button>
               </div>
             </div>
+
+            {/* One-Click AI Agent Onboarding Prompt Pill */}
+            <div className="rounded-[6px] border border-[#D3DAE6] bg-[#FAFBFD] p-3 space-y-2.5">
+              <div className="bg-white border border-[#D3DAE6] rounded-full px-3.5 py-2 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-[12px] font-medium text-[#1A1C21]">
+                    Let your AI agent set it up for you
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0" aria-label="Compatible AI Agents">
+                    {/* Claude Code */}
+                    <svg viewBox="0 0 16 16" className="w-4 h-4 text-[#D97757]" fill="currentColor" aria-hidden="true">
+                      <path d="M8 1v14M1 8h14M2.8 2.8l10.4 10.4M13.2 2.8L2.8 13.2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                    </svg>
+                    {/* Terminal / Codex */}
+                    <svg viewBox="0 0 16 16" className="w-4 h-4 text-[#1A1C21]" fill="currentColor" aria-hidden="true">
+                      <circle cx="8" cy="8" r="7" />
+                      <path d="M4.8 5.5L7.3 8l-2.5 2.5M8.2 10.5h3" fill="none" stroke="#FFFFFF" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    {/* Cursor */}
+                    <svg viewBox="0 0 16 16" className="w-4 h-4 text-[#1A1C21]" fill="none" aria-hidden="true">
+                      <polygon points="8,1.5 14,5 14,11 8,14.5 2,11 2,5" stroke="currentColor" strokeWidth="1.4" fill="#FFFFFF" />
+                      <polygon points="8,1.5 14,5 8,8 8,14.5 2,11 8,8" fill="currentColor" />
+                    </svg>
+                    {/* OpenCode / Agy */}
+                    <svg viewBox="0 0 16 16" className="w-4 h-4 text-[#1A1C21]" fill="none" aria-hidden="true">
+                      <rect x="2.5" y="1.8" width="11" height="12.4" rx="1.2" stroke="currentColor" strokeWidth="1.6" fill="#B5BBC6" />
+                      <rect x="4.8" y="4" width="6.4" height="4" fill="#FFFFFF" />
+                    </svg>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleCopySetupPrompt(readyPrompt)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold transition shrink-0 cursor-pointer ${
+                    copiedPrompt
+                      ? 'bg-[#017D73] text-white'
+                      : 'bg-[#006BB4] hover:bg-[#00538C] text-white'
+                  }`}
+                  title="Salin prompt setup berisi API Key dan URL live untuk langsung ditempel ke AI Agent"
+                >
+                  <WuiIcon type={copiedPrompt ? 'check' : 'copy'} size="s" />
+                  <span>{copiedPrompt ? 'Tersalin!' : 'Copy Setup Prompt'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#535966] px-1">
+                <span>
+                  Sudah otomatis berisi token baru dan endpoint <code className="font-mono text-[#1A1C21]">{liveOrigin}</code> (siap tempel tanpa edit manual).
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowPromptPreview((prev) => !prev)}
+                  className="text-[#006BB4] hover:underline font-medium shrink-0 cursor-pointer"
+                >
+                  {showPromptPreview ? 'Sembunyikan prompt' : 'Lihat isi prompt'}
+                </button>
+              </div>
+
+              {showPromptPreview && (
+                <pre className="max-h-48 overflow-y-auto bg-white border border-[#D3DAE6] rounded-[4px] p-2.5 font-mono text-[10.5px] text-[#1A1C21] whitespace-pre-wrap break-all leading-relaxed select-all">
+                  {readyPrompt}
+                </pre>
+              )}
+            </div>
           </div>
         </WuiModal>
-      )}
+        );
+      })()}
 
       {/* Rotate API Key Confirmation Modal */}
       {rotateTarget && (

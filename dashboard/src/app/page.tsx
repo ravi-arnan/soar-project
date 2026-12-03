@@ -402,7 +402,6 @@ function AuthenticatedDashboard({ userRole }: { userRole: 'admin' | 'analyst' | 
         activeView={currentView}
         onSelectView={handleNavigate}
         agentCount={stats.total}
-        health={health}
       />
 
       {/* Main Content Area */}

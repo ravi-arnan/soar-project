@@ -4,7 +4,6 @@ import React from 'react';
 import { WuiIcon, type WuiIconType } from '../wui/WuiIcon';
 import { WazuhLogo } from './WazuhLogo';
 import { useAuth } from '../AuthContext';
-import type { FleetHealth } from '@/lib/fleet';
 
 interface WazuhSidebarProps {
   isOpen: boolean;
@@ -13,8 +12,6 @@ interface WazuhSidebarProps {
   onSelectView: (viewId: string) => void;
   /** Jumlah agent dari /api/fleet, dipakai untuk badge di menu Agents. */
   agentCount?: number;
-  /** Kesehatan stack (n8n / Gemini / Wazuh API) dari /api/fleet. */
-  health?: FleetHealth;
 }
 
 export const WazuhSidebar = React.memo(function WazuhSidebar({
@@ -23,7 +20,6 @@ export const WazuhSidebar = React.memo(function WazuhSidebar({
   activeView,
   onSelectView,
   agentCount = 0,
-  health,
 }: WazuhSidebarProps) {
   const { user } = useAuth();
   if (!isOpen) return null;
@@ -140,37 +136,6 @@ export const WazuhSidebar = React.memo(function WazuhSidebar({
           ))}
         </div>
 
-        {/* Drawer Footer */}
-        <div className="border-t border-[#D3DAE6] p-3 text-[11px] text-[#535966] flex justify-between items-center bg-[#FAFBFD]">
-          <span className="flex items-center gap-2.5">
-            <span>
-              n8n:{' '}
-              <span className={health?.n8n ? 'text-[#017D73] font-medium' : 'text-[#BD271E] font-medium'}>
-                {health?.n8n ? 'On' : 'Off'}
-              </span>
-            </span>
-            <span>
-              AI:{' '}
-              <span className={health?.gemini ? 'text-[#017D73] font-medium' : 'text-[#935E00] font-medium'}>
-                {health?.gemini ? 'Ready' : 'Warn'}
-              </span>
-            </span>
-            <span>
-              Wazuh:{' '}
-              <span className={health?.wazuh_api ? 'text-[#017D73] font-medium' : 'text-[#BD271E] font-medium'}>
-                {health?.wazuh_api ? 'On' : 'Off'}
-              </span>
-            </span>
-          </span>
-          <a
-            href="https://documentation.wazuh.com"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1 text-[#006BB4] hover:underline"
-          >
-            Docs <WuiIcon type="popout" size="xs" />
-          </a>
-        </div>
       </div>
     </div>
   );
