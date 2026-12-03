@@ -24,6 +24,7 @@ import hmac
 import ipaddress
 import json
 import os
+import queue
 import re
 import secrets
 import sqlite3
@@ -659,6 +660,8 @@ def _short_os(a):
 
 
 def fetch_wazuh_agents(cfg):
+    if not _wazuh_enabled():
+        return []
     now = time.time()
     with _fleet_locks.WAZUH_LOCK:
         if now - WAZUH_CACHE["fetched_at"] < WAZUH_TTL and WAZUH_CACHE["data"]:
@@ -761,10 +764,12 @@ def build_fleet(cfg):
     has_gemini = bool(cfg.get("gemini_key"))
     misp_url = os.environ.get("MISP_HEALTH_URL", "http://127.0.0.1:8090/healthz")
     alert_log_url = os.environ.get("ALERT_LOG_HEALTH_URL", "http://127.0.0.1:8091/healthz")
+    wazuh_enabled = _wazuh_enabled()
     health = {
         "n8n": check_http(cfg["n8n_url"]),
         "gemini": has_gemini,
-        "wazuh_api": len(wazuh_agents) > 0,
+        "wazuh_enabled": wazuh_enabled,
+        "wazuh_api": (len(wazuh_agents) > 0) if wazuh_enabled else False,
         "misp": check_http(misp_url),
         "alert_log": check_http(alert_log_url),
         "ai_circuit_breaker": AI_CIRCUIT_BREAKER.snapshot(),
@@ -1638,6 +1643,8 @@ def _event_store_insert(ev):
         _EVENT_STATS_CACHE["ts"] = 0  # Invalidate agar /api/fleet langsung hitung ulang
         if _events_insert_count % EVENTS_PRUNE_EVERY == 0:
             _event_store_prune()
+        if _soar_indexer_sync_enabled():
+            _enqueue_indexer_push(dict(ev))
     except Exception as e:
         print(f"event store insert error: {e}", flush=True)
 
@@ -4046,6 +4053,20 @@ def _test_ai_inference(
     }
 
 
+def _wazuh_enabled():
+    raw = os.environ.get("WAZUH_ENABLED", "true").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _soar_indexer_sync_enabled():
+    mode = os.environ.get("SOAR_INDEXER_SYNC", "auto").strip().lower()
+    if mode in ("1", "true", "yes", "on"):
+        return _indexer_enabled()
+    if mode in ("0", "false", "no", "off"):
+        return False
+    return (not _wazuh_enabled()) and _indexer_enabled()
+
+
 def _indexer_enabled():
     return bool(INDEXER_PASS)
 
@@ -4339,6 +4360,226 @@ def _ts_epoch(value):
         return None
 
 
+_RULE_MITRE_FALLBACK = {
+    "100002": ["T1566.002"],
+    "100004": ["T1486"],
+    "100005": ["T1036.007"],
+    "110001": ["T1059.001"],
+    "110002": ["T1059.001"],
+    "110003": ["T1059.001", "T1059.006"],
+    "110004": ["T1059", "T1218"],
+    "110005": ["T1036"],
+    "110006": ["T1566", "T1204"],
+    "110007": ["T1218.010", "T1218.011"],
+    "110008": ["T1059"],
+    "110033": ["T1105", "T1140"],
+    "110035": ["T1197", "T1105"],
+    "110037": ["T1218.005"],
+    "110039": ["T1490"],
+    "110041": ["T1547.001"],
+    "110043": ["T1053.005"],
+}
+
+
+def _event_to_indexer_doc(ev):
+    """Konversi baris event SOAR (/webhook-log atau SQLite) menjadi dokumen alert OpenSearch/soar-indexer-rs."""
+    sev = str(ev.get("severity") or "INFO").upper()
+    sev_level_map = {"CRITICAL": 12, "HIGH": 8, "MEDIUM": 5, "INFO": 3}
+    raw_level = ev.get("rule_level")
+    try:
+        level = int(raw_level) if raw_level not in (None, "") else sev_level_map.get(sev, 3)
+    except (TypeError, ValueError):
+        level = sev_level_map.get(sev, 3)
+    ts_iso = _to_utc_iso(ev.get("ts") or "") or datetime.now(timezone.utc).isoformat()
+    path = str(ev.get("path") or "-")
+    file_hash = str(ev.get("hash") or "")
+    url = str(ev.get("url") or "")
+    rule_id = str(ev.get("rule_id") or "")
+    rule_desc = str(ev.get("rule_desc") or ev.get("status") or "SOAR alert")
+
+    mitre_set = set(_RULE_MITRE_FALLBACK.get(rule_id, []))
+    for tid in re.findall(r"\bT\d{4}(?:\.\d{3})?\b", f"{rule_desc} {ev.get('ai') or ''}".upper()):
+        mitre_set.add(tid)
+
+    syscheck = {}
+    if path and path != "-":
+        syscheck["path"] = path
+    if file_hash:
+        syscheck["sha256_after"] = file_hash
+    if ev.get("status"):
+        syscheck["event"] = str(ev["status"])
+    for src_k, dst_k in (
+        ("size", "size_after"),
+        ("perm", "perm_after"),
+        ("uname", "uname_after"),
+        ("uid", "uid_after"),
+        ("gname", "gname_after"),
+        ("gid", "gid_after"),
+        ("mtime", "mtime_after"),
+        ("inode", "inode_after"),
+        ("md5", "md5_after"),
+        ("sha1", "sha1_after"),
+    ):
+        val = ev.get(src_k)
+        if val not in (None, ""):
+            syscheck[dst_k] = str(val)
+
+    data_obj = {}
+    if path and path != "-":
+        data_obj["path"] = path
+    if file_hash:
+        data_obj["sha256_after"] = file_hash
+    if url:
+        data_obj["url"] = url
+
+    return {
+        "@timestamp": ts_iso,
+        "timestamp": ts_iso,
+        "rule": {
+            "id": rule_id,
+            "level": level,
+            "description": rule_desc,
+            "mitre": {"id": sorted(mitre_set)},
+        },
+        "agent": {
+            "id": str(ev.get("agent_id") or "-"),
+            "name": str(ev.get("agent") or "-"),
+        },
+        "syscheck": syscheck,
+        "data": data_obj,
+        "location": "soar-pipeline",
+    }
+
+
+_INDEXER_PUSH_QUEUE = queue.Queue(maxsize=256)
+_INDEXER_WORKER_STARTED = False
+_INDEXER_WORKER_LOCK = threading.Lock()
+
+
+def _indexer_push_worker():
+    while True:
+        ev = _INDEXER_PUSH_QUEUE.get()
+        try:
+            _indexer_push_event(ev)
+        except Exception as e:
+            print(f"indexer worker error: {e}", flush=True)
+        finally:
+            _INDEXER_PUSH_QUEUE.task_done()
+
+
+def _enqueue_indexer_push(ev):
+    """Masukkan event ke antrean bounded agar burst tidak memicu ledakan thread."""
+    global _INDEXER_WORKER_STARTED
+    with _INDEXER_WORKER_LOCK:
+        if not _INDEXER_WORKER_STARTED:
+            threading.Thread(target=_indexer_push_worker, daemon=True).start()
+            _INDEXER_WORKER_STARTED = True
+    try:
+        _INDEXER_PUSH_QUEUE.put_nowait(ev)
+    except queue.Full:
+        print("indexer push queue penuh, drop 1 event sinkronisasi", flush=True)
+
+
+def _indexer_push_event(ev):
+    """Sinkronkan 1 event ke soar-indexer-rs (`PUT /{index}/_doc/{id}`), fail-open."""
+    if not _indexer_enabled():
+        return False
+    doc = _event_to_indexer_doc(ev)
+    day = str(doc["@timestamp"])[:10].replace("-", ".") or datetime.now(timezone.utc).strftime("%Y.%m.%d")
+    doc_id = urllib.parse.quote(str(ev.get("id") or uuid.uuid4().hex), safe="-_")
+    idx_name = f"wazuh-alerts-4.x-{day}"
+    auth = base64.b64encode(f"{INDEXER_USER}:{INDEXER_PASS}".encode()).decode()
+    req = urllib.request.Request(
+        f"{INDEXER_URL}/{idx_name}/_doc/{doc_id}",
+        data=json.dumps(doc).encode(),
+        method="PUT",
+        headers={
+            "Authorization": f"Basic {auth}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5, context=_INSECURE) as r:
+            return 200 <= r.status < 300
+    except Exception as e:
+        print(f"indexer push error: {e}", flush=True)
+        return False
+
+
+def build_mitre_hits(since=None, until=None, agent_id=None, limit=50):
+    """Ambil ringkasan MITRE ATT&CK hits dari soar-indexer-rs atau fallback SQLite."""
+    try:
+        lim = max(1, min(int(limit or 50), 200))
+    except (TypeError, ValueError):
+        lim = 50
+    since_iso = _to_indexer_time(since)
+    until_iso = _to_indexer_time(until)
+
+    if _indexer_enabled():
+        qs_params = {"limit": str(lim)}
+        if since_iso:
+            qs_params["since"] = since_iso
+        if until_iso:
+            qs_params["until"] = until_iso
+        if agent_id:
+            qs_params["agent_id"] = agent_id
+        q_str = urllib.parse.urlencode(qs_params)
+        auth = base64.b64encode(f"{INDEXER_USER}:{INDEXER_PASS}".encode()).decode()
+        req = urllib.request.Request(
+            f"{INDEXER_URL}/api/mitre/hits?{q_str}",
+            method="GET",
+            headers={"Authorization": f"Basic {auth}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5, context=_INSECURE) as r:
+                if r.status == 200:
+                    data = json.load(r)
+                    data["source"] = "soar-indexer"
+                    return data
+        except Exception:
+            pass
+
+    rows = _event_store_query(since, until, None, agent_id, None, limit=HISTORY_MAX_LIMIT)
+    counts = {}
+    max_level = {}
+    last_seen = {}
+    rule_ids = {}
+    total_events = 0
+    for ev in rows:
+        doc = _event_to_indexer_doc(ev)
+        tids = doc["rule"]["mitre"]["id"]
+        if not tids:
+            continue
+        total_events += 1
+        lvl = int(doc["rule"]["level"] or 0)
+        rid = str(ev.get("rule_id") or "")
+        ts_val = str(ev.get("ts") or "")
+        for tid in tids:
+            counts[tid] = counts.get(tid, 0) + 1
+            max_level[tid] = max(max_level.get(tid, 0), lvl)
+            if tid not in last_seen or ts_val > last_seen[tid]:
+                last_seen[tid] = ts_val
+            if rid:
+                rule_ids.setdefault(tid, set()).add(rid)
+
+    techniques = [
+        {
+            "technique_id": tid,
+            "count": cnt,
+            "max_level": max_level.get(tid, 0),
+            "last_seen": last_seen.get(tid, ""),
+            "rule_ids": sorted(rule_ids.get(tid, set())),
+        }
+        for tid, cnt in counts.items()
+    ]
+    techniques.sort(key=lambda x: (-x["count"], x["technique_id"]))
+    return {
+        "source": "sqlite-fallback",
+        "total_events": total_events,
+        "techniques": techniques[:lim],
+    }
+
+
 def _merge_history(soar_rows, wazuh_rows, dedup=True):
     """Gabung event SOAR + alert Wazuh, buang Wazuh yang sudah ter-enrich SOAR.
 
@@ -4348,6 +4589,7 @@ def _merge_history(soar_rows, wazuh_rows, dedup=True):
     """
     if not dedup:
         return list(soar_rows) + list(wazuh_rows)
+    soar_ids = {str(e["id"]) for e in soar_rows if e.get("id")}
     hashes = set()
     path_times = {}
     for e in soar_rows:
@@ -4361,6 +4603,8 @@ def _merge_history(soar_rows, wazuh_rows, dedup=True):
                 path_times.setdefault((aid, p), []).append(t)
     kept = []
     for e in wazuh_rows:
+        if e.get("id") and str(e["id"]) in soar_ids:
+            continue
         if e.get("hash") and (e.get("agent_id"), str(e["hash"]).lower()) in hashes:
             continue
         p = e.get("path")
@@ -4716,6 +4960,25 @@ class Handler(BaseHTTPRequestHandler):
                     q=[t for t in qs.get("q", []) if t.strip()] or None,
                     source=(_one("source", "all") or "all").lower(),
                     dedup=(_one("dedup", "true").lower() not in ("0", "false", "no")),
+                ),
+            )
+        elif parsed.path == "/api/mitre/hits":
+            ok, _ = self._require_command_or_scope("read:intel")
+            if not ok:
+                return
+            qs = parse_qs(parsed.query)
+            _one = lambda key, default="": (qs.get(key, [default])[0] or "").strip()
+            try:
+                lim = int(_one("limit", "50") or 50)
+            except (TypeError, ValueError):
+                lim = 50
+            self._json(
+                200,
+                build_mitre_hits(
+                    since=_one("since") or None,
+                    until=_one("until") or None,
+                    agent_id=_one("agent_id") or None,
+                    limit=lim,
                 ),
             )
         elif parsed.path == "/api/metrics":
@@ -6300,8 +6563,9 @@ def main():
     _event_store_init()
     _event_store_prune()
     server = ThreadingHTTPServer((bind, port), Handler)
+    wazuh_info = cfg["wazuh_url"] if _wazuh_enabled() else "disabled (WAZUH_ENABLED=false)"
     print(
-        f"fleet-monitor listen {bind}:{port} (Wazuh {cfg['wazuh_url']}, n8n {cfg['n8n_url']})",
+        f"fleet-monitor listen {bind}:{port} (Wazuh {wazuh_info}, n8n {cfg['n8n_url']})",
         flush=True,
     )
     try:

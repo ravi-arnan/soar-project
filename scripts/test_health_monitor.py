@@ -78,6 +78,27 @@ class TestHealthMonitor(unittest.TestCase):
         self.assertEqual(loaded_status, curr)
         self.assertEqual(loaded_streaks, streaks)
 
+    def test_collect_skips_wazuh_when_disabled_and_checks_soar_indexer(self):
+        cfg = dict(self.cfg)
+        cfg["wazuh_indexer_url"] = "http://127.0.0.1:9200"
+        orig = os.environ.get("WAZUH_ENABLED")
+        try:
+            os.environ["WAZUH_ENABLED"] = "false"
+            with mock.patch.object(hm, "check_wazuh_agents", side_effect=AssertionError("harus skip Wazuh")), \
+                 mock.patch.object(hm, "check_fleet_and_rust_agents", return_value={"fleet_monitor": True}), \
+                 mock.patch.object(hm, "check_http", return_value=True) as m_http:
+                st = hm.collect(cfg, prev={"agent 001 (pc)": True})
+            self.assertNotIn("_wazuh_api", st)
+            self.assertNotIn("agent 001 (pc)", st)
+            self.assertTrue(st["soar_indexer"])
+            called_urls = [c.args[0] for c in m_http.call_args_list]
+            self.assertIn("http://127.0.0.1:9200/healthz", called_urls)
+        finally:
+            if orig is None:
+                os.environ.pop("WAZUH_ENABLED", None)
+            else:
+                os.environ["WAZUH_ENABLED"] = orig
+
 
 if __name__ == "__main__":
     unittest.main()

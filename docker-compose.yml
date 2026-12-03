@@ -89,6 +89,7 @@ services:
     env_file:
       - .env
     environment:
+      - WAZUH_ENABLED=${WAZUH_ENABLED:-true}
       - WAZUH_API_URL=${WAZUH_API_URL:-https://127.0.0.1:55000}
       - WAZUH_INDEXER_URL=${WAZUH_INDEXER_URL:-https://127.0.0.1:9200}
       - N8N_HEALTH_URL=http://127.0.0.1:5678/healthz
@@ -128,6 +129,7 @@ services:
       - PUBLIC_SOAR_URL=${PUBLIC_SOAR_URL:-http://localhost:3000}
       - PUBLIC_ENROLL_URL=${PUBLIC_ENROLL_URL:-http://localhost:3000}
       - WAZUH_MANAGER_HOST=${WAZUH_MANAGER_HOST:-127.0.0.1}
+      - WAZUH_ENABLED=${WAZUH_ENABLED:-true}
       - WAZUH_API_URL=${WAZUH_API_URL:-https://127.0.0.1:55000}
       - N8N_HEALTH_URL=http://127.0.0.1:5678/healthz
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
@@ -142,6 +144,8 @@ services:
       - CLOUDFLARE_ACCESS_APP_ID=${CLOUDFLARE_ACCESS_APP_ID:-}
       - CLOUDFLARE_ACCESS_POLICY_ID=${CLOUDFLARE_ACCESS_POLICY_ID:-}
       - FLEET_EVENTS_DB=/state/events.db
+      - WAZUH_ENABLED=${WAZUH_ENABLED:-true}
+      - SOAR_INDEXER_SYNC=${SOAR_INDEXER_SYNC:-auto}
       - WAZUH_INDEXER_URL=${WAZUH_INDEXER_URL:-https://127.0.0.1:9200}
       - WAZUH_INDEXER_USER=${WAZUH_INDEXER_USER:-admin}
       - WAZUH_INDEXER_PASS=${WAZUH_INDEXER_PASS:-}
@@ -267,6 +271,38 @@ services:
       timeout: 5s
       retries: 3
 
+  soar-indexer:
+    profiles: ["native-core"]
+    build:
+      context: ./soar-indexer-rs
+      dockerfile: Dockerfile
+    image: soar-indexer-rs:latest
+    container_name: soar-indexer
+    restart: unless-stopped
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 64m
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      - SOAR_INDEXER_BIND=${SOAR_INDEXER_BIND:-127.0.0.1:9200}
+      - SOAR_INDEXER_DB=/data/soar-indexer.db
+      - SOAR_INDEXER_USER=${WAZUH_INDEXER_USER:-admin}
+      - SOAR_INDEXER_PASS=${WAZUH_INDEXER_PASS:-}
+      - SOAR_INDEXER_RETENTION_DAYS=${FLEET_EVENTS_RETENTION_DAYS:-90}
+    volumes:
+      - soar_indexer_data:/data:rw
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9200/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
 volumes:
   n8n_data:
   health_state:
+  soar_indexer_data:

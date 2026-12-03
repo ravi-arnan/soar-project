@@ -246,6 +246,102 @@ class SoarIndexerCompatTests(unittest.TestCase):
             tids = {t["technique_id"] for t in mitre["techniques"]}
             self.assertEqual(tids, {"T1036.007", "T1490"})
 
+    def test_02_migrate_from_events_db_and_direct_push_event(self):
+        import sqlite3
+
+        mig_spec = importlib.util.spec_from_file_location(
+            "migrate_to_soar_indexer",
+            ROOT / "scripts" / "migrate-to-soar-indexer.py",
+        )
+        mig = importlib.util.module_from_spec(mig_spec)
+        mig_spec.loader.exec_module(mig)
+
+        events_db = Path(self.tmpdir.name) / "legacy-events.db"
+        conn = sqlite3.connect(events_db)
+        conn.execute(
+            """CREATE TABLE events (
+                id TEXT PRIMARY KEY, ts TEXT NOT NULL,
+                agent TEXT, agent_id TEXT, path TEXT, hash TEXT,
+                severity TEXT, status TEXT, ai TEXT, url TEXT, verdict TEXT,
+                rule_id TEXT, rule_level INTEGER, rule_desc TEXT,
+                source TEXT NOT NULL DEFAULT 'soar',
+                size TEXT, perm TEXT, uname TEXT, uid TEXT,
+                gname TEXT, gid TEXT, mtime TEXT, inode TEXT,
+                md5 TEXT, sha1 TEXT
+            )"""
+        )
+        conn.execute(
+            """INSERT INTO events (id, ts, agent, agent_id, path, hash, severity, status, ai, url, verdict, rule_id, rule_level, rule_desc, source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                "mig-ev-1",
+                "2026-12-03T04:10:00Z",
+                "pc-migrasi",
+                "008",
+                "/tmp/mig-dropper.ps1",
+                "e" * 64,
+                "HIGH",
+                "isolated",
+                "",
+                "",
+                "MALICIOUS",
+                "110008",
+                8,
+                "PowerShell dropper script T1059",
+                "soar",
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        ok_cnt, err_cnt = mig.migrate_from_events_db(
+            str(events_db),
+            self.base_url,
+            "admin",
+            self.password,
+            batch_size=10,
+        )
+        self.assertEqual(ok_cnt, 1)
+        self.assertEqual(err_cnt, 0)
+
+        # Push 1 event lagi via helper live _indexer_push_event
+        pushed = self.fm._indexer_push_event(
+            {
+                "id": "push-ev-2",
+                "ts": "2026-12-03T04:12:00Z",
+                "agent": "pc-push",
+                "agent_id": "009",
+                "path": "/tmp/push-sample.exe",
+                "hash": "d" * 64,
+                "severity": "CRITICAL",
+                "status": "isolated",
+                "rule_id": "100004",
+                "rule_level": 12,
+                "rule_desc": "Canary ransomware triggered T1486",
+            }
+        )
+        self.assertTrue(pushed)
+
+        hits, search_ok, matched = self.fm._indexer_search_full(
+            "2026-12-01T00:00:00Z",
+            "2026-12-04T00:00:00Z",
+            100,
+            q=["mig-dropper"],
+        )
+        self.assertTrue(search_ok)
+        self.assertEqual(matched, 1)
+        self.assertEqual(self.fm._indexer_map(hits[0])["agent_id"], "008")
+
+        req_mitre = urllib.request.Request(
+            f"{self.base_url}/api/mitre/hits",
+            headers=self._auth_headers(),
+            method="GET",
+        )
+        with urllib.request.urlopen(req_mitre, timeout=5) as resp:
+            mitre = json.loads(resp.read().decode())
+            tids = {t["technique_id"] for t in mitre["techniques"]}
+            self.assertTrue({"T1059", "T1486"}.issubset(tids))
+
 
 if __name__ == "__main__":
     unittest.main()
