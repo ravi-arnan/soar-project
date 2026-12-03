@@ -4,7 +4,12 @@ import React, { useMemo, useState } from 'react';
 import { WuiIcon } from '../wui/WuiIcon';
 import { WazuhFilterBar } from './WazuhFilterBar';
 import { ExpandableCard } from './ExpandableCard';
-import { AuditTrailPanel, CommandQueueHistoryPanel, HitlPendingQueuePanel } from './AuditAndCommandsView';
+import {
+  AuditTrailPanel,
+  CommandQueueHistoryPanel,
+  HitlPendingQueuePanel,
+  QuarantineVaultPanel,
+} from './AuditAndCommandsView';
 import { PeriodFilter } from './PeriodFilter';
 import { Pagination } from './Pagination';
 import { useAuth } from '../AuthContext';
@@ -24,7 +29,7 @@ import type {
   PeriodValue,
 } from '@/lib/fleet';
 
-export type SecurityEventsTabId = 'dashboard' | 'events' | 'commands' | 'audit';
+export type SecurityEventsTabId = 'dashboard' | 'events' | 'quarantine' | 'commands' | 'audit';
 
 interface SecurityEventsDashboardProps {
   onSelectAgent?: (agentId: string) => void;
@@ -214,6 +219,7 @@ export function SecurityEventsDashboard({
       severity: selectedSeverities.length ? selectedSeverities : undefined,
       agentId: agentFilter || undefined,
       source,
+      triage: triageFilter !== 'all' ? triageFilter : undefined,
       limit: isAllRows ? 500 : rowsPerPage,
       offset: isAllRows ? 0 : page * rowsPerPage,
     }),
@@ -224,6 +230,7 @@ export function SecurityEventsDashboard({
       selectedSeverities,
       agentFilter,
       source,
+      triageFilter,
       isAllRows,
       rowsPerPage,
       page,
@@ -422,6 +429,18 @@ export function SecurityEventsDashboard({
           </button>
           <button
             type="button"
+            onClick={() => selectTab('quarantine')}
+            className={`inline-flex items-center gap-1.5 pb-2.5 -mb-2 font-medium transition-colors cursor-pointer ${
+              activeTab === 'quarantine'
+                ? 'border-b-2 border-[#006BB4] text-[#006BB4]'
+                : 'text-[#5A626F] hover:text-[#1A1C21]'
+            }`}
+          >
+            <WuiIcon type="lock" size="s" />
+            <span>Quarantine Vault</span>
+          </button>
+          <button
+            type="button"
             onClick={() => selectTab('commands')}
             className={`inline-flex items-center gap-1.5 pb-2.5 -mb-2 font-medium transition-colors cursor-pointer ${
               activeTab === 'commands'
@@ -471,7 +490,11 @@ export function SecurityEventsDashboard({
         )}
       </div>
 
-      {activeTab === 'commands' ? (
+      {activeTab === 'quarantine' ? (
+        <WuiPanel title="Quarantine Vault (Berkas Terisolasi Aktif)" accentColor="#006BB4">
+          <QuarantineVaultPanel canWrite={canWrite} />
+        </WuiPanel>
+      ) : activeTab === 'commands' ? (
         <WuiPanel title="Persistent Command Queue &amp; Agent Execution ACK History" accentColor="#006BB4">
           <CommandQueueHistoryPanel />
         </WuiPanel>
@@ -521,7 +544,10 @@ export function SecurityEventsDashboard({
             <button
               key={st}
               type="button"
-              onClick={() => setTriageFilter(st)}
+              onClick={() => {
+                setTriageFilter(st);
+                setPage(0);
+              }}
               className={`px-2 py-0.5 rounded border text-[10.5px] font-medium transition cursor-pointer ${
                 triageFilter === st
                   ? 'bg-[#006BB4] text-white border-[#006BB4]'

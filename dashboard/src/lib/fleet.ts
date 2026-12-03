@@ -498,6 +498,7 @@ export interface EventHistoryQuery {
   q?: string[];
   source?: HistorySource;
   dedup?: boolean;
+  triage?: string;
 }
 
 /** Nilai kontrol periode yang dipegang UI (preset + rentang custom). */
@@ -556,6 +557,7 @@ export function buildHistoryQuery(query: EventHistoryQuery): string {
   }
   if (query.source) params.set('source', query.source);
   if (query.dedup === false) params.set('dedup', 'false');
+  if (query.triage && query.triage !== 'all') params.set('triage', query.triage);
   return params.toString();
 }
 

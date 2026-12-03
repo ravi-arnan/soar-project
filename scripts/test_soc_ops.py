@@ -462,6 +462,117 @@ class SocOpsTests(unittest.TestCase):
             self.assertEqual(row2["status"], "expired")
             self.assertIn("ACK", row2["output"])
 
+    def test_auto_triage_server_filter_and_quarantine_vault(self):
+        # 1. Playbook webhook with status=quarantined auto-marks triage=contained
+        code, wh = self.request(
+            "POST",
+            "/webhook-log",
+            {
+                "agent": "nixbox",
+                "agent_id": "009",
+                "path": "/tmp/vault_mal.exe",
+                "hash": "a" * 64,
+                "severity": "CRITICAL",
+                "status": "quarantined",
+            },
+            token=TEST_COMMAND_TOKEN,
+        )
+        self.assertEqual(code, 200)
+        ev_id = wh["id"]
+
+        # Non-quarantined event remains triage=new
+        self.request(
+            "POST",
+            "/webhook-log",
+            {
+                "agent": "nixbox",
+                "agent_id": "009",
+                "path": "/tmp/other_alert.exe",
+                "hash": "b" * 64,
+                "severity": "HIGH",
+                "status": "alerted",
+            },
+            token=TEST_COMMAND_TOKEN,
+        )
+
+        # 2. Server-side /api/events/history?triage=contained returns only contained events with exact total
+        code, h_cont = self.request("GET", "/api/events/history?triage=contained", token=TEST_COMMAND_TOKEN)
+        self.assertEqual(code, 200)
+        self.assertEqual(h_cont["total"], 1)
+        self.assertEqual(h_cont["events"][0]["id"], ev_id)
+        self.assertEqual(h_cont["events"][0]["triage_status"], "contained")
+
+        # 3. Manual analyst triage must NOT be overwritten by auto_sync_triage_if_unset
+        _ignored_code, fp_ev = self.request(
+            "POST",
+            "/webhook-log",
+            {
+                "agent": "nixbox",
+                "agent_id": "009",
+                "path": "/tmp/manual_fp.exe",
+                "hash": "c" * 64,
+                "severity": "HIGH",
+                "status": "alerted",
+            },
+            token=TEST_COMMAND_TOKEN,
+        )
+        self.request(
+            "POST",
+            "/api/triage",
+            {"event_key": fp_ev["id"], "status": "false_positive"},
+            token=TEST_COMMAND_TOKEN,
+        )
+        fleet_monitor._fleet_soc.auto_sync_triage_if_unset(fleet_monitor._db, [fp_ev["id"]], "contained")
+        _, h_fp = self.request("GET", "/api/events/history?triage=false_positive", token=TEST_COMMAND_TOKEN)
+        self.assertEqual(h_fp["total"], 1)
+        self.assertEqual(h_fp["events"][0]["id"], fp_ev["id"])
+
+        # 4. Quarantine command ACK succeeded -> appears in /api/quarantine + action filter works
+        _, q_cmd = self.request(
+            "POST",
+            "/api/commands",
+            {"agent_id": "009", "action": "quarantine", "target": "/tmp/vault_mal.exe"},
+            token=TEST_COMMAND_TOKEN,
+        )
+        _ = q_cmd
+        _, poll_res = self.request("GET", "/api/commands?agent_id=009", token=TEST_POLL_TOKEN_009)
+        q_id = poll_res["commands"][0]["id"]
+        self.request(
+            "POST",
+            "/api/commands/ack",
+            {"id": q_id, "agent_id": "009", "status": "succeeded", "output": "moved to quarantine"},
+            token=TEST_POLL_TOKEN_009,
+        )
+        code, vault1 = self.request("GET", "/api/quarantine", token=TEST_COMMAND_TOKEN)
+        self.assertEqual(code, 200)
+        self.assertEqual(vault1["total"], 1)
+        self.assertEqual(vault1["files"][0]["target"], "/tmp/vault_mal.exe")
+
+        code, cmd_q = self.request("GET", "/api/commands/history?action=quarantine", token=TEST_COMMAND_TOKEN)
+        self.assertEqual(code, 200)
+        self.assertTrue(all(c["action"] == "quarantine" for c in cmd_q["commands"]))
+
+        # 5. Restore command ACK succeeded -> leaves /api/quarantine and promotes contained -> resolved
+        self.request(
+            "POST",
+            "/api/commands",
+            {"agent_id": "009", "action": "restore", "target": "/tmp/vault_mal.exe"},
+            token=TEST_COMMAND_TOKEN,
+        )
+        _, poll_res2 = self.request("GET", "/api/commands?agent_id=009", token=TEST_POLL_TOKEN_009)
+        r_id = poll_res2["commands"][0]["id"]
+        self.request(
+            "POST",
+            "/api/commands/ack",
+            {"id": r_id, "agent_id": "009", "status": "succeeded", "output": "restored"},
+            token=TEST_POLL_TOKEN_009,
+        )
+        _, vault2 = self.request("GET", "/api/quarantine", token=TEST_COMMAND_TOKEN)
+        self.assertEqual(vault2["total"], 0)
+        _, h_res = self.request("GET", "/api/events/history?triage=resolved", token=TEST_COMMAND_TOKEN)
+        self.assertEqual(h_res["total"], 1)
+        self.assertEqual(h_res["events"][0]["id"], ev_id)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -299,7 +299,7 @@ def ack_command(db_fn, agent_id, cmd_id="", status="", ok=None, output="", in_me
         return None, str(exc)
 
 
-def list_command_history(db_fn, agent_id=None, status=None, limit=100):
+def list_command_history(db_fn, agent_id=None, status=None, action=None, limit=100):
     """Daftar riwayat command beserta ringkasan status."""
     try:
         safe_limit = max(1, min(int(limit or 100), 500))
@@ -314,6 +314,9 @@ def list_command_history(db_fn, agent_id=None, status=None, limit=100):
     if status and str(status).strip().lower() not in ("", "all"):
         where.append("status = ?")
         params.append(str(status).strip().lower())
+    if action and str(action).strip().lower() not in ("", "all"):
+        where.append("LOWER(action) = ?")
+        params.append(str(action).strip().lower())
     clause = (" WHERE " + " AND ".join(where)) if where else ""
 
     counts = {s: 0 for s in COMMAND_STATUSES}
@@ -339,6 +342,58 @@ def list_command_history(db_fn, agent_id=None, status=None, limit=100):
         "commands": rows,
         "counts": counts,
         "total": sum(counts.values()),
+    }
+
+
+def list_quarantined_files(db_fn, agent_id=None, limit=200):
+    """Daftar berkas terkarantina aktif berdasarkan command `quarantine` vs `restore` sukses."""
+    try:
+        safe_limit = max(1, min(int(limit or 200), 500))
+    except (TypeError, ValueError):
+        safe_limit = 200
+
+    where = ["LOWER(action) IN ('quarantine', 'restore')", "status = 'succeeded'"]
+    params = []
+    if agent_id and str(agent_id).strip().lower() not in ("", "all"):
+        where.append("agent_id = ?")
+        params.append(str(agent_id).strip())
+    clause = " WHERE " + " AND ".join(where)
+
+    active = {}
+    try:
+        with closing(db_fn()) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM commands{clause} ORDER BY created_epoch ASC, id ASC",
+                params,
+            ).fetchall()
+        for r in rows:
+            act = str(r["action"] or "").strip().lower()
+            aid = str(r["agent_id"] or "").strip()
+            tgt = str(r["target"] or "").strip()
+            if not aid or not tgt:
+                continue
+            key = (aid, tgt)
+            if act == "quarantine":
+                active[key] = {
+                    "command_id": r["id"],
+                    "agent_id": aid,
+                    "target": tgt,
+                    "quarantined_at": r["completed_at"] or r["created_at"],
+                    "requested_by": r["requested_by"] or "-",
+                    "output": r["output"] or "",
+                    "epoch": float(r["created_epoch"] or 0),
+                }
+            elif act == "restore":
+                active.pop(key, None)
+    except Exception as exc:
+        print(f"list_quarantined_files error: {exc}", flush=True)
+
+    items = sorted(active.values(), key=lambda x: x["epoch"], reverse=True)
+    for item in items:
+        item.pop("epoch", None)
+    return {
+        "files": items[:safe_limit],
+        "total": len(items),
     }
 
 
@@ -626,6 +681,58 @@ def list_triage(db_fn, status=None, assignee=None, limit=500):
     return {"items": items, "counts": counts}
 
 
+def auto_sync_triage_if_unset(db_fn, event_keys, status, note="", updated_by="soar-auto", now_iso=None):
+    """Sinkronkan status triage otomatis hanya jika analis belum menetapkan status manual."""
+    norm_status = str(status or "").strip().lower()
+    if norm_status not in TRIAGE_STATUSES:
+        return 0
+    raw_keys = [event_keys] if isinstance(event_keys, str) else list(event_keys or [])
+    keys = [str(k or "").strip()[:256] for k in raw_keys[:200] if str(k or "").strip()]
+    if not keys:
+        return 0
+    clean_note = _redact_text(note, max_len=1000)
+    clean_by = _redact_text(updated_by or "soar-auto", max_len=120)
+    ts = now_iso or _now_wita_iso()
+    inserted = 0
+    with TRIAGE_LOCK:
+        with closing(db_fn()) as conn, conn:
+            for ek in keys:
+                cur = conn.execute(
+                    """INSERT OR IGNORE INTO alert_triage
+                       (event_key, status, assignee, note, updated_by, updated_at)
+                       VALUES (?, ?, '', ?, ?, ?)""",
+                    (ek, norm_status, clean_note, clean_by, ts),
+                )
+                inserted += cur.rowcount or 0
+    return inserted
+
+
+def promote_contained_to_resolved(db_fn, event_keys, note="", updated_by="soar-auto", now_iso=None):
+    """Promosikan status triage 'contained' menjadi 'resolved' saat pemulihan selesai."""
+    raw_keys = [event_keys] if isinstance(event_keys, str) else list(event_keys or [])
+    keys = [str(k or "").strip()[:256] for k in raw_keys[:200] if str(k or "").strip()]
+    if not keys:
+        return 0
+    clean_note = _redact_text(note, max_len=1000)
+    clean_by = _redact_text(updated_by or "soar-auto", max_len=120)
+    ts = now_iso or _now_wita_iso()
+    updated = 0
+    with TRIAGE_LOCK:
+        with closing(db_fn()) as conn, conn:
+            placeholders = ",".join("?" * len(keys))
+            cur = conn.execute(
+                f"""UPDATE alert_triage
+                    SET status = 'resolved',
+                        note = CASE WHEN ? != '' THEN ? ELSE note END,
+                        updated_by = ?,
+                        updated_at = ?
+                    WHERE status = 'contained' AND event_key IN ({placeholders})""",
+                [clean_note, clean_note, clean_by, ts, *keys],
+            )
+            updated = cur.rowcount or 0
+    return updated
+
+
 def enrich_events_with_triage(db_fn, events):
     """Perkaya list event dict dengan kolom `triage_status`, `triage_assignee`, `triage_note`."""
     if not events:
@@ -659,7 +766,9 @@ def enrich_events_with_triage(db_fn, events):
             item["triage_updated_by"] = t_rec.get("updated_by", "")
             item["triage_updated_at"] = t_rec.get("updated_at", "")
         else:
-            item.setdefault("triage_status", "new")
+            ev_status = str(item.get("status") or "").strip().lower()
+            default_triage = "contained" if ev_status == "quarantined" else "new"
+            item.setdefault("triage_status", default_triage)
             item.setdefault("triage_assignee", "")
             item.setdefault("triage_note", "")
         out.append(item)

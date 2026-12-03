@@ -55,6 +55,13 @@ test('buildHistoryQuery: parameter lengkap + q berulang (AND)', () => {
   assert.equal(p.get('dedup'), 'false');
 });
 
+test('buildHistoryQuery: mengirim parameter triage bila bukan all', () => {
+  const p = new URLSearchParams(buildHistoryQuery({ triage: 'contained' }));
+  assert.equal(p.get('triage'), 'contained');
+  const pAll = new URLSearchParams(buildHistoryQuery({ triage: 'all' }));
+  assert.equal(pAll.get('triage'), null);
+});
+
 test('buildHistoryQuery: default limit/offset/omitempat kosong', () => {
   const p = new URLSearchParams(buildHistoryQuery({}));
   assert.equal(p.get('limit'), '100');

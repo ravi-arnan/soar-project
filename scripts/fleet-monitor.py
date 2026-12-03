@@ -4847,6 +4847,7 @@ def build_event_history(
     q=None,
     source="all",
     dedup=True,
+    triage=None,
 ):
     """Riwayat event gabungan (SOAR SQLite + Wazuh Indexer) untuk rentang waktu."""
     started = time.time()
@@ -4941,7 +4942,13 @@ def build_event_history(
     else:
         filtered = merged_all
 
-    page_events = _fleet_soc.enrich_events_with_triage(_db, filtered[offset : offset + limit])
+    norm_triage = str(triage or "").strip().lower()
+    if norm_triage and norm_triage != "all" and norm_triage in _fleet_soc.TRIAGE_STATUSES:
+        enriched_all = _fleet_soc.enrich_events_with_triage(_db, filtered)
+        filtered = [e for e in enriched_all if e.get("triage_status") == norm_triage]
+        page_events = filtered[offset : offset + limit]
+    else:
+        page_events = _fleet_soc.enrich_events_with_triage(_db, filtered[offset : offset + limit])
     return {
         "events": page_events,
         "total": len(filtered),
@@ -5108,6 +5115,7 @@ class Handler(BaseHTTPRequestHandler):
                     q=[t for t in qs.get("q", []) if t.strip()] or None,
                     source=(_one("source", "all") or "all").lower(),
                     dedup=(_one("dedup", "true").lower() not in ("0", "false", "no")),
+                    triage=_one("triage").lower() or None,
                 ),
             )
         elif parsed.path == "/api/mitre/hits":
@@ -5191,13 +5199,30 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             aid = (qs.get("agent_id", [""])[0] or "").strip() or None
             status_filter = (qs.get("status", [""])[0] or "").strip() or None
+            action_filter = (qs.get("action", [""])[0] or "").strip().lower() or None
             limit_val = (qs.get("limit", ["100"])[0] or "100").strip()
             self._json(
                 200,
                 _fleet_soc.list_command_history(
-                    _db, agent_id=aid, status=status_filter, limit=limit_val
+                    _db, agent_id=aid, status=status_filter, action=action_filter, limit=limit_val
                 ),
             )
+        elif parsed.path == "/api/quarantine":
+            ok, _ = self._require_command_or_scope("read:fleet")
+            if not ok:
+                return
+            qs = parse_qs(parsed.query)
+            aid = (qs.get("agent_id", [""])[0] or "").strip() or None
+            limit_val = (qs.get("limit", ["200"])[0] or "200").strip()
+            res = _fleet_soc.list_quarantined_files(_db, agent_id=aid, limit=limit_val)
+            name_map = {}
+            with _fleet_locks.STATE_LOCK:
+                for hb_id, hb in HEARTBEATS.items():
+                    if isinstance(hb, dict) and hb.get("name"):
+                        name_map[str(hb_id)] = str(hb["name"])
+            for f in res.get("files", []):
+                f["agent_name"] = name_map.get(str(f.get("agent_id") or ""), "")
+            self._json(200, res)
         elif parsed.path == "/api/audit":
             ok, _ = self._require_command_or_scope("read:fleet")
             if not ok:
@@ -5583,6 +5608,17 @@ class Handler(BaseHTTPRequestHandler):
                     EVENTS.append(ev)
                     del EVENTS[:-EVENTS_MAX]
                 _event_store_insert(ev)
+                if str(ev.get("status") or "").strip().lower() == "quarantined":
+                    keys = [ev["id"]]
+                    if ev.get("agent_id") and ev.get("agent_id") != "-" and ev.get("hash"):
+                        keys.append(f"{ev['agent_id']}:{str(ev['hash']).strip().lower()}")
+                    _fleet_soc.auto_sync_triage_if_unset(
+                        _db,
+                        keys,
+                        "contained",
+                        note="Otomatis dikarantina oleh playbook SOAR",
+                        updated_by="soar-playbook",
+                    )
                 self._json(200, {"status": "ok", "id": ev["id"]})
             except Exception as e:
                 self._json(400, {"error": str(e)})
@@ -6507,6 +6543,45 @@ class Handler(BaseHTTPRequestHandler):
                     code = 404 if "tidak ditemukan" in str(ack_err) else 400
                     self._json(code, {"error": ack_err or "gagal ACK command"})
                     return
+                if updated.get("status") == "succeeded":
+                    ack_action = str(updated.get("action") or "").strip().lower()
+                    ack_target = str(updated.get("target") or "").strip()
+                    if ack_action in ("quarantine", "sinkhole", "restore") and ack_target:
+                        matched_keys = []
+                        try:
+                            with closing(_db()) as conn:
+                                rows = conn.execute(
+                                    """SELECT id, hash FROM events
+                                       WHERE source = 'soar' AND agent_id = ?
+                                         AND (path = ? OR url = ? OR INSTR(url, ?) > 0)
+                                       ORDER BY ts DESC LIMIT 20""",
+                                    (aid, ack_target, ack_target, ack_target),
+                                ).fetchall()
+                            for r in rows:
+                                rid = str(r["id"] or "").strip()
+                                if rid:
+                                    matched_keys.append(rid)
+                                h = str(r["hash"] or "").strip().lower()
+                                if h:
+                                    matched_keys.append(f"{aid}:{h}")
+                        except Exception:
+                            matched_keys = []
+                        if matched_keys:
+                            if ack_action in ("quarantine", "sinkhole"):
+                                _fleet_soc.auto_sync_triage_if_unset(
+                                    _db,
+                                    matched_keys,
+                                    "contained",
+                                    note=f"Active Response {ack_action} berhasil dieksekusi",
+                                    updated_by=f"agent:{aid}",
+                                )
+                            elif ack_action == "restore":
+                                _fleet_soc.promote_contained_to_resolved(
+                                    _db,
+                                    matched_keys,
+                                    note=f"Berkas dipulihkan oleh agent:{aid}",
+                                    updated_by=f"agent:{aid}",
+                                )
                 _record_audit(
                     "command.ack",
                     target=f"{aid}:{updated.get('action', '')}",

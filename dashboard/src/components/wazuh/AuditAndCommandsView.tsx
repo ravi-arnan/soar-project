@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { WuiIcon } from '../wui/WuiIcon';
 import { WuiHealth, WuiPanel } from '../wui/WuiPrimitives';
 import { formatWazuhTime } from '@/lib/fleet';
+import { postCommand } from '@/lib/commands';
 
 export interface CommandRecord {
   id: string;
@@ -82,6 +83,7 @@ export function CommandQueueHistoryPanel({
   const [commands, setCommands] = useState<CommandRecord[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [actionFilter, setActionFilter] = useState<string>('all');
   const [loading, setLoading] = useState<boolean>(true);
 
   const load = useCallback(() => {
@@ -89,6 +91,7 @@ export function CommandQueueHistoryPanel({
     const params = new URLSearchParams();
     if (agentIdFilter) params.set('agent_id', agentIdFilter);
     if (statusFilter && statusFilter !== 'all') params.set('status', statusFilter);
+    if (actionFilter && actionFilter !== 'all') params.set('action', actionFilter);
     params.set('limit', compact ? '25' : '100');
 
     fetch(`/api/commands/history?${params.toString()}`, { cache: 'no-store' })
@@ -101,7 +104,7 @@ export function CommandQueueHistoryPanel({
       })
       .catch(() => {})
       .finally(() => setLoading(false));
-  }, [agentIdFilter, statusFilter, compact]);
+  }, [agentIdFilter, statusFilter, actionFilter, compact]);
 
   useEffect(() => {
     load();
@@ -135,13 +138,28 @@ export function CommandQueueHistoryPanel({
             );
           })}
         </div>
-        <button
-          type="button"
-          onClick={load}
-          className="px-2.5 py-1 rounded-[4px] border border-[#D3DAE6] text-[11px] text-[#535966] hover:bg-[#FAFBFD] cursor-pointer"
-        >
-          Muat ulang
-        </button>
+        <div className="flex items-center gap-2">
+          <select
+            value={actionFilter}
+            onChange={(e) => setActionFilter(e.target.value)}
+            aria-label="Filter aksi command"
+            className="h-7 px-2 rounded-[4px] border border-[#D3DAE6] bg-white text-[11px] text-[#343741] focus:outline-none focus:border-[#006BB4] cursor-pointer"
+          >
+            <option value="all">Semua Aksi</option>
+            <option value="quarantine">Quarantine</option>
+            <option value="restore">Restore</option>
+            <option value="sinkhole">Sinkhole</option>
+            <option value="unsinkhole">Unsinkhole</option>
+            <option value="scan">Scan</option>
+          </select>
+          <button
+            type="button"
+            onClick={load}
+            className="px-2.5 py-1 rounded-[4px] border border-[#D3DAE6] text-[11px] text-[#535966] hover:bg-[#FAFBFD] cursor-pointer"
+          >
+            Muat ulang
+          </button>
+        </div>
       </div>
 
       <div className="overflow-x-auto border border-[#D3DAE6] rounded-[4px] bg-white">
@@ -202,6 +220,188 @@ export function CommandQueueHistoryPanel({
                   </td>
                 </tr>
               ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export interface QuarantinedFileRecord {
+  command_id: string;
+  agent_id: string;
+  agent_name?: string;
+  target: string;
+  quarantined_at: string;
+  requested_by: string;
+  output?: string;
+}
+
+export function QuarantineVaultPanel({ canWrite = false }: { canWrite?: boolean }) {
+  const [files, setFiles] = useState<QuarantinedFileRecord[]>([]);
+  const [total, setTotal] = useState<number>(0);
+  const [search, setSearch] = useState<string>('');
+  const [loading, setLoading] = useState<boolean>(true);
+  const [restoringKey, setRestoringKey] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ key: string; text: string; ok: boolean } | null>(null);
+
+  const load = useCallback(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    fetch('/api/quarantine?limit=200', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) {
+          setFiles(Array.isArray(d.files) ? d.files : []);
+          setTotal(typeof d.total === 'number' ? d.total : 0);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    load();
+    const id = setInterval(load, 20000);
+    return () => clearInterval(id);
+  }, [load]);
+
+  const handleRestore = async (rec: QuarantinedFileRecord) => {
+    const rowKey = `${rec.agent_id}:${rec.target}`;
+    setRestoringKey(rowKey);
+    setFeedback(null);
+    try {
+      const res = await postCommand({
+        agent_id: rec.agent_id,
+        action: 'restore',
+        target: rec.target,
+      });
+      setFeedback({
+        key: rowKey,
+        ok: true,
+        text: `Perintah pulihkan dikirim ke agent ${rec.agent_id} (${res.status || 'queued'}).`,
+      });
+      setTimeout(load, 2500);
+    } catch (err) {
+      setFeedback({
+        key: rowKey,
+        ok: false,
+        text: err instanceof Error ? err.message : 'Gagal mengirim perintah restore.',
+      });
+    } finally {
+      setRestoringKey(null);
+    }
+  };
+
+  const q = search.trim().toLowerCase();
+  const visibleFiles = q
+    ? files.filter((f) =>
+        [f.agent_id, f.agent_name || '', f.target, f.command_id, f.requested_by]
+          .join(' ')
+          .toLowerCase()
+          .includes(q)
+      )
+    : files;
+
+  return (
+    <div className="space-y-3 text-[12px]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Cari path berkas, agent ID, atau nama host..."
+            className="w-full max-w-sm h-7 px-2.5 rounded-[4px] border border-[#D3DAE6] bg-white text-[11.5px] focus:outline-none focus:border-[#006BB4]"
+          />
+          <span className="text-[11px] text-[#535966] font-mono">
+            {visibleFiles.length} / {total} berkas aktif
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={load}
+          className="px-2.5 py-1 rounded-[4px] border border-[#D3DAE6] text-[11px] text-[#535966] hover:bg-[#FAFBFD] cursor-pointer"
+        >
+          Muat ulang
+        </button>
+      </div>
+
+      {feedback && (
+        <div
+          className={`px-3 py-2 rounded-[4px] border text-[11.5px] ${
+            feedback.ok
+              ? 'bg-[#F1FAF9] border-[#BBDEDB] text-[#017D73]'
+              : 'bg-[#FDF5F5] border-[#F3C5C3] text-[#BD271E]'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      <div className="overflow-x-auto border border-[#D3DAE6] rounded-[4px] bg-white">
+        <table className="w-full text-left text-[11.5px]">
+          <thead>
+            <tr className="border-b border-[#D3DAE6] bg-[#FAFBFD] text-[#535966] font-semibold">
+              <th className="py-2 px-3">Waktu Karantina</th>
+              <th className="py-2 px-3">Agent</th>
+              <th className="py-2 px-3">Path Berkas</th>
+              <th className="py-2 px-3">Command ID</th>
+              <th className="py-2 px-3">Output Eksekusi</th>
+              <th className="py-2 px-3 text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#EBEFF5]">
+            {loading && files.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="py-6 text-center text-[#8A94A6]">
+                  Memuat daftar berkas terkarantina...
+                </td>
+              </tr>
+            ) : visibleFiles.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="py-6 text-center text-[#8A94A6]">
+                  Tidak ada berkas aktif dalam status terkarantina.
+                </td>
+              </tr>
+            ) : (
+              visibleFiles.map((f) => {
+                const rowKey = `${f.agent_id}:${f.target}`;
+                return (
+                  <tr key={rowKey} className="hover:bg-[#FAFBFD]">
+                    <td className="py-2 px-3 whitespace-nowrap text-[#5A626F] font-mono">
+                      {formatWazuhTime(f.quarantined_at)}
+                    </td>
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <span className="font-mono font-semibold text-[#006BB4]">{f.agent_id}</span>
+                      {f.agent_name && (
+                        <span className="ml-1.5 text-[#535966]">({f.agent_name})</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 font-mono text-[#1A1C21] max-w-[320px] truncate" title={f.target}>
+                      {f.target}
+                    </td>
+                    <td className="py-2 px-3 font-mono text-[#535966]">{f.command_id}</td>
+                    <td className="py-2 px-3 font-mono text-[11px] text-[#535966] max-w-[260px] truncate" title={f.output || ''}>
+                      {f.output || '-'}
+                    </td>
+                    <td className="py-2 px-3 text-right whitespace-nowrap">
+                      {canWrite ? (
+                        <button
+                          type="button"
+                          disabled={restoringKey === rowKey}
+                          onClick={() => handleRestore(f)}
+                          className="text-[11px] font-medium text-[#006BB4] border border-[#B8D5E5] bg-[#F0F7FC] hover:bg-[#E1EFF8] px-2 py-0.5 rounded-[4px] disabled:opacity-50 cursor-pointer"
+                        >
+                          {restoringKey === rowKey ? 'Mengirim...' : 'Pulihkan'}
+                        </button>
+                      ) : (
+                        <span className="text-[#8A94A6]">-</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
