@@ -14,6 +14,8 @@ use sysinfo::System;
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
+mod process_chain;
+
 #[derive(Parser, Debug, Clone)]
 #[command(name = "soar-agent", about = "Agen ringan SOAR Rust - alternatif Wazuh Agent")]
 struct Args {
@@ -63,6 +65,10 @@ struct Args {
     /// Root scan terjadwal, dipisah koma. Default = daftar `--watch`.
     #[arg(long, value_delimiter = ',')]
     scan_roots: Option<Vec<String>>,
+
+    /// Interval polling sensor Process-Chain Sysmon Event ID 1 pada Windows (detik, 0 = mati).
+    #[arg(long, default_value = "5")]
+    process_chain_poll_secs: u64,
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -337,10 +343,31 @@ fn build_phishing_payload(args: &Args, path: &Path, url: &str) -> serde_json::Va
     })
 }
 
-/// Retry 3x backoff dipakai jalur malware maupun phishing.
+/// Retry 3x backoff dipakai jalur malware, phishing, maupun sensor process-chain.
 /// ponytail: client dipakai ulang (satu connection pool). Dulu tiap POST
 /// bikin Client baru (rebuild TLS config + pool) = CPU + alokasi sia-sia,
 /// apalagi saat event storm.
+pub(crate) async fn post_payload_with_retry(
+    client: &reqwest::Client,
+    webhook: &str,
+    webhook_secret: &str,
+    poll_token: &str,
+    payload: &serde_json::Value,
+    target_label: &str,
+) -> bool {
+    for attempt in 1..=3 {
+        match post_to_n8n(client, webhook, webhook_secret, poll_token, payload).await {
+            Ok(_) => return true,
+            Err(e) => {
+                warn!(attempt, target = %target_label, error = %e, "POST gagal, retry");
+                tokio::time::sleep(Duration::from_secs(attempt)).await;
+            }
+        }
+    }
+    error!(target = %target_label, "POST gagal 3x, drop event");
+    false
+}
+
 async fn post_with_retry(
     client: &reqwest::Client,
     webhook: &str,
@@ -349,17 +376,8 @@ async fn post_with_retry(
     payload: &serde_json::Value,
     path: &Path,
 ) -> bool {
-    for attempt in 1..=3 {
-        match post_to_n8n(client, webhook, webhook_secret, poll_token, payload).await {
-            Ok(_) => return true,
-            Err(e) => {
-                warn!(attempt, error = %e, "POST gagal, retry");
-                tokio::time::sleep(Duration::from_secs(attempt)).await;
-            }
-        }
-    }
-    error!(path = %path.display(), "POST gagal 3x, drop event");
-    false
+    let label = path.display().to_string();
+    post_payload_with_retry(client, webhook, webhook_secret, poll_token, payload, &label).await
 }
 
 async fn post_to_n8n(
@@ -380,7 +398,8 @@ async fn post_to_n8n(
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        anyhow::bail!("n8n webhook {} -> {} body: {}", webhook, status, body);
+        let preview: String = body.chars().take(200).collect();
+        anyhow::bail!("n8n webhook {} -> {} body: {}", webhook, status, preview);
     }
     info!(status = %status, "POST ok ke n8n");
     Ok(())
@@ -1149,6 +1168,17 @@ async fn main() -> Result<()> {
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()?;
+
+    // Sensor Process-Chain lokal (Sysmon Event ID 1 pada Windows, rule 110001..110044).
+    process_chain::spawn_sysmon_monitor(
+        http.clone(),
+        args.webhook.clone(),
+        args.webhook_secret.clone(),
+        fleet_poll_token.clone(),
+        args.agent_id.clone(),
+        args.agent_name.clone(),
+        args.process_chain_poll_secs,
+    );
     let canaries = Arc::new(Mutex::new(canaries));
     let event_sem = Arc::new(tokio::sync::Semaphore::new(4));
 
@@ -2431,6 +2461,7 @@ mod tests {
             command_poll_secs: 5,
             scan_interval_secs: 0,
             scan_roots: None,
+            process_chain_poll_secs: 5,
         };
 
         let normal_payload = build_payload(&args, Path::new("/tmp/test.exe"), "abc123hash");
@@ -2511,6 +2542,7 @@ mod tests {
             command_poll_secs: 5,
             scan_interval_secs: 0,
             scan_roots: None,
+            process_chain_poll_secs: 5,
         };
 
         let canary_payload = build_canary_ransomware_payload(&args, &canary_path, &tampered_hash);

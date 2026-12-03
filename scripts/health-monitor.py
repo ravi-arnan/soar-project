@@ -32,6 +32,11 @@ _INSECURE.check_hostname = False
 _INSECURE.verify_mode = ssl.CERT_NONE
 
 
+def _wazuh_enabled():
+    raw = os.environ.get("WAZUH_ENABLED", "true").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
 def _cfg():
     return {
         "token": os.environ["TELEGRAM_BOT_TOKEN"],
@@ -39,6 +44,7 @@ def _cfg():
         "wazuh_url": os.environ.get("WAZUH_API_URL", "https://127.0.0.1:55000").rstrip("/"),
         "wazuh_user": os.environ.get("WAZUH_API_USER", "wazuh-wui"),
         "wazuh_pass": os.environ.get("WAZUH_API_PASS", ""),
+        "wazuh_indexer_url": os.environ.get("WAZUH_INDEXER_URL", "").rstrip("/"),
         "n8n_url": os.environ.get("N8N_HEALTH_URL", "http://127.0.0.1:5678/healthz"),
         "fleet_url": os.environ.get("FLEET_URL", "http://127.0.0.1:8080").rstrip("/"),
         "fleet_token": os.environ.get("FLEET_COMMAND_TOKEN", ""),
@@ -145,12 +151,15 @@ def collect(cfg, prev=None):
                 fleet_status[k] = v
     status.update(fleet_status)
 
-    wazuh_status = check_wazuh_agents(cfg)
-    if not wazuh_status.get("_wazuh_api", False) and prev:
-        for k, v in prev.items():
-            if k.startswith("agent "):
-                wazuh_status[k] = v
-    status.update(wazuh_status)
+    if _wazuh_enabled():
+        wazuh_status = check_wazuh_agents(cfg)
+        if not wazuh_status.get("_wazuh_api", False) and prev:
+            for k, v in prev.items():
+                if k.startswith("agent "):
+                    wazuh_status[k] = v
+        status.update(wazuh_status)
+    elif cfg.get("wazuh_indexer_url"):
+        status["soar_indexer"] = check_http(f"{cfg['wazuh_indexer_url']}/healthz")
     return status
 
 

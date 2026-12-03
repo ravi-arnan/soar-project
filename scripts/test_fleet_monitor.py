@@ -1039,5 +1039,118 @@ class ContainerStatsTests(unittest.TestCase):
         self.assertIsNone(fleet_monitor._read_container_stats())
 
 
+class WazuhCutoverTahap3Tests(_ApiTestCase):
+    def setUp(self):
+        _clear_events()
+
+    def test_wazuh_enabled_false_skips_wazuh_api_and_exposes_flag(self):
+        orig = os.environ.get("WAZUH_ENABLED")
+        try:
+            os.environ["WAZUH_ENABLED"] = "false"
+            with unittest.mock.patch.object(
+                fleet_monitor, "_fetch_wazuh_once", side_effect=AssertionError("harus tidak dipanggil")
+            ):
+                agents = fleet_monitor.fetch_wazuh_agents(fleet_monitor._cfg())
+                self.assertEqual(agents, [])
+                fleet = fleet_monitor.build_fleet(fleet_monitor._cfg())
+                self.assertFalse(fleet["health"]["wazuh_enabled"])
+                self.assertFalse(fleet["health"]["wazuh_api"])
+        finally:
+            if orig is None:
+                os.environ.pop("WAZUH_ENABLED", None)
+            else:
+                os.environ["WAZUH_ENABLED"] = orig
+
+    def test_merge_history_deduplicates_synced_hashless_event_by_id(self):
+        soar_rows = [{"id": "evt-chain-1", "agent_id": "004", "path": "-", "hash": "", "ts": "2026-12-03T01:00:00Z"}]
+        wazuh_rows = [{"id": "evt-chain-1", "agent_id": "004", "path": "-", "hash": "", "ts": "2026-12-03T01:00:00Z"}]
+        merged = fleet_monitor._merge_history(soar_rows, wazuh_rows, dedup=True)
+        self.assertEqual(len(merged), 1)
+
+    def test_event_to_indexer_doc_does_not_false_match_mitre_inside_words(self):
+        doc = fleet_monitor._event_to_indexer_doc(
+            {
+                "id": "x1",
+                "rule_desc": "Connection on PORT8080 TEST1234 ALERT9999",
+                "ai": "Artifact CAT4444 normal",
+            }
+        )
+        self.assertEqual(doc["rule"]["mitre"]["id"], [])
+
+    def test_mirrored_stats_dedup_prevents_double_counting(self):
+        orig_url = fleet_monitor.INDEXER_URL
+        orig_pass = fleet_monitor.INDEXER_PASS
+        tok = fleet_monitor.FLEET_COMMAND_TOKEN
+        now_iso = datetime.now(fleet_monitor.WITA).isoformat()
+        self.request(
+            "POST",
+            "/webhook-log",
+            {
+                "agent": "pc-kasir",
+                "agent_id": "004",
+                "path": r"C:\Temp\drop.exe",
+                "hash": "a" * 64,
+                "severity": "CRITICAL",
+                "rule_id": "100004",
+                "rule_level": 12,
+                "ts": now_iso,
+            },
+            tok,
+        )
+        try:
+            fleet_monitor.INDEXER_PASS = "dummy"
+            mirrored_hit = {
+                "_id": "m1",
+                "_source": {
+                    "@timestamp": now_iso,
+                    "rule": {"id": "100004", "level": 12, "description": "mirror"},
+                    "agent": {"id": "004", "name": "pc-kasir"},
+                    "syscheck": {"path": r"C:\Temp\drop.exe", "sha256_after": "a" * 64},
+                },
+            }
+            fake_stats = {
+                "severity": {"CRITICAL": 1, "HIGH": 0, "MEDIUM": 0, "UNVERIFIED": 0, "INFO": 0},
+                "daily": [{"date": now_iso[:10], "count": 1}],
+                "top_agents": [{"key": "pc-kasir", "count": 1}],
+                "top_paths": [{"key": r"C:\Temp\drop.exe", "count": 1}],
+            }
+            with unittest.mock.patch.object(
+                fleet_monitor, "_indexer_stats", return_value=(fake_stats, True)
+            ), unittest.mock.patch.object(
+                fleet_monitor, "_indexer_search_full", return_value=([mirrored_hit], True, 1)
+            ):
+                hist = fleet_monitor.build_event_history(source="all", dedup=True)
+            self.assertEqual(hist["total"], 1)
+            self.assertEqual(hist["stats"]["severity"]["CRITICAL"], 1)
+        finally:
+            fleet_monitor.INDEXER_URL = orig_url
+            fleet_monitor.INDEXER_PASS = orig_pass
+
+    def test_mitre_hits_endpoint_auth_and_sqlite_fallback(self):
+        tok = fleet_monitor.FLEET_COMMAND_TOKEN
+        st_unauth, _, _ = self.request("GET", "/api/mitre/hits")
+        self.assertEqual(st_unauth, 401)
+
+        self.request(
+            "POST",
+            "/webhook-log",
+            {
+                "agent": "pc-kasir",
+                "agent_id": "004",
+                "path": r"C:\Windows\System32\vssadmin.exe",
+                "severity": "CRITICAL",
+                "rule_id": "110039",
+                "rule_level": 12,
+                "rule_desc": "Ransomware T1490 vssadmin delete shadows",
+                "ts": datetime.now(fleet_monitor.WITA).isoformat(),
+            },
+            tok,
+        )
+        status, _, body = self.request("GET", "/api/mitre/hits", token=tok)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["total_events"], 1)
+        self.assertEqual(body["techniques"][0]["technique_id"], "T1490")
+
+
 if __name__ == "__main__":
     unittest.main()
