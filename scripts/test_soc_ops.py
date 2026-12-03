@@ -428,6 +428,40 @@ class SocOpsTests(unittest.TestCase):
         self.assertEqual(a009["risk"]["level"], "high")
         self.assertGreaterEqual(snap["stats"]["risk_summary"]["high"], 1)
 
+    def test_stale_delivered_commands_expire_after_ack_timeout(self):
+        old_epoch = 1700000000.0
+        fleet_monitor._fleet_soc.persist_queued_command(
+            fleet_monitor._db,
+            {"id": "cmd_stale_dlv", "agent_id": "009", "action": "quarantine", "target": "/tmp/a.exe"},
+            now_epoch=old_epoch,
+            now_iso="2026-11-21T09:18:09+08:00",
+        )
+        fleet_monitor._fleet_soc.mark_commands_delivered(
+            fleet_monitor._db,
+            "009",
+            [{"id": "cmd_stale_dlv"}],
+            now_epoch=old_epoch + 5,
+            now_iso="2026-11-21T09:18:14+08:00",
+        )
+        # Belum melewati COMMAND_DELIVERED_ACK_TTL -> masih delivered
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            fleet_monitor._fleet_soc.expire_stale_commands_conn(
+                conn, now_epoch=old_epoch + 60, now_iso="2026-11-21T09:19:09+08:00"
+            )
+            row = conn.execute("SELECT status FROM commands WHERE id = 'cmd_stale_dlv'").fetchone()
+            self.assertEqual(row["status"], "delivered")
+
+            # Lewat COMMAND_DELIVERED_ACK_TTL -> otomatis expired dengan keterangan ACK timeout
+            fleet_monitor._fleet_soc.expire_stale_commands_conn(
+                conn,
+                now_epoch=old_epoch + fleet_monitor._fleet_soc.COMMAND_DELIVERED_ACK_TTL + 10,
+                now_iso="2026-11-21T09:33:19+08:00",
+            )
+            row2 = conn.execute("SELECT status, output FROM commands WHERE id = 'cmd_stale_dlv'").fetchone()
+            self.assertEqual(row2["status"], "expired")
+            self.assertIn("ACK", row2["output"])
+
 
 if __name__ == "__main__":
     unittest.main()

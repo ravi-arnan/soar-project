@@ -22,6 +22,7 @@ WITA = timezone(timedelta(hours=8))
 
 COMMAND_STATUSES = ("queued", "delivered", "succeeded", "failed", "expired")
 COMMAND_TTL_DEFAULT = 900
+COMMAND_DELIVERED_ACK_TTL = 900
 COMMAND_MAX_ROWS = 5000
 
 AUDIT_MAX_ROWS = 10000
@@ -120,6 +121,14 @@ def expire_stale_commands_conn(conn, now_epoch=None, now_iso=None):
                output = CASE WHEN output = '' THEN 'Command TTL expired before agent poll' ELSE output END
            WHERE status = 'queued' AND (created_epoch + ttl_secs) < ?""",
         (now_iso, now_epoch),
+    )
+    conn.execute(
+        """UPDATE commands
+           SET status = 'expired',
+               completed_at = ?,
+               output = CASE WHEN output = '' THEN 'Command execution timeout: agent did not send ACK' ELSE output END
+           WHERE status = 'delivered' AND (created_epoch + MAX(ttl_secs, ?)) < ?""",
+        (now_iso, COMMAND_DELIVERED_ACK_TTL, now_epoch),
     )
 
 
