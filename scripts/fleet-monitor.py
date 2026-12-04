@@ -45,12 +45,15 @@ _SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+from fleet import ai_providers as _fleet_ai  # noqa: E402
+from fleet import enrollment as _fleet_enroll  # noqa: E402
 from fleet import installers as _fleet_installers  # noqa: E402
 from fleet import locks as _fleet_locks  # noqa: E402
 from fleet import scan_enrichment as _fleet_scan  # noqa: E402
 from fleet import security as _fleet_sec  # noqa: E402
 from fleet import soc_ops as _fleet_soc  # noqa: E402
 from fleet import totp as _fleet_totp  # noqa: E402
+from fleet import users_cf as _fleet_users  # noqa: E402
 
 AI_CIRCUIT_BREAKER = _fleet_sec.AiCircuitBreaker()
 _STATE_LAST_SAVE = 0.0
@@ -1017,7 +1020,8 @@ def _event_store_init():
                     totp_pending_secret_enc TEXT,
                     totp_recovery_hashes TEXT,
                     totp_last_step INTEGER,
-                    totp_enabled_at TEXT
+                    totp_enabled_at TEXT,
+                    token_version INTEGER NOT NULL DEFAULT 1
                 )"""
             )
             for col, col_def in (
@@ -1027,6 +1031,7 @@ def _event_store_init():
                 ("totp_recovery_hashes", "TEXT"),
                 ("totp_last_step", "INTEGER"),
                 ("totp_enabled_at", "TEXT"),
+                ("token_version", "INTEGER NOT NULL DEFAULT 1"),
             ):
                 try:
                     conn.execute(f"ALTER TABLE users ADD COLUMN {col} {col_def}")
@@ -2055,1076 +2060,162 @@ def _verify_password(password, stored_hash):
 
 
 def _init_default_users(conn):
-    try:
-        cur = conn.execute("SELECT count(*) FROM users")
-        count = cur.fetchone()[0]
-        if count > 0:
-            return
-        admin_email = (
-            os.environ.get("FLEET_BOOTSTRAP_ADMIN_EMAIL")
-            or os.environ.get("ADMIN_EMAIL")
-            or "admin@soar.local"
-        ).strip().lower()
-        init_pw = (
-            os.environ.get("FLEET_BOOTSTRAP_ADMIN_PASSWORD")
-            or os.environ.get("ADMIN_INITIAL_PASSWORD")
-            or ""
-        ).strip()
-        generated = False
-        if not init_pw:
-            init_pw = secrets.token_urlsafe(18)
-            generated = True
-        now_iso = datetime.now(WITA).isoformat()
-        if generated:
-            cred_path = os.path.join(
-                os.path.dirname(os.path.abspath(EVENTS_DB)),
-                ".bootstrap-admin-credentials",
-            )
-            fd = os.open(cred_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as cf:
-                cf.write(f"username=admin\nemail={admin_email}\npassword={init_pw}\n")
-            os.chmod(cred_path, 0o600)
-            conn.execute(
-                """INSERT INTO users (id, username, password_hash, role, email, name, created_at, active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
-                ("usr_admin", "admin", _hash_password(init_pw), "admin", admin_email, "SOAR Administrator", now_iso),
-            )
-            print(
-                f"BOOTSTRAP ADMIN GENERATED: username=admin email={admin_email} credentials_file={cred_path}",
-                flush=True,
-            )
-        else:
-            conn.execute(
-                """INSERT INTO users (id, username, password_hash, role, email, name, created_at, active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
-                ("usr_admin", "admin", _hash_password(init_pw), "admin", admin_email, "SOAR Administrator", now_iso),
-            )
-            print(f"default admin initialized: username=admin email={admin_email}", flush=True)
-    except Exception as e:
-        print(f"init_default_users error: {e}", flush=True)
+    return _fleet_users.init_default_users(conn, EVENTS_DB, hash_password_fn=_hash_password)
 
 
 def _user_public_dict(row):
-    keys = row.keys() if hasattr(row, "keys") else ()
-    return {
-        "id": row["id"],
-        "username": row["username"],
-        "role": row["role"],
-        "email": row["email"] or "",
-        "name": row["name"] or "",
-        "created_at": row["created_at"] if "created_at" in keys else None,
-        "last_login_at": row["last_login_at"] if "last_login_at" in keys else None,
-        "active": bool(row["active"]),
-        "totp_enabled": bool(row["totp_enabled"]) if "totp_enabled" in keys else False,
-        "totp_enabled_at": row["totp_enabled_at"] if "totp_enabled_at" in keys else None,
-    }
+    return _fleet_users.user_public_dict(row)
 
 
 def _user_by_email(email):
-    clean = (email or "").strip().lower()
-    if not clean:
-        return None
-    try:
-        with closing(_db()) as conn:
-            row = conn.execute(
-                """SELECT id, username, role, email, name, active, totp_enabled, totp_enabled_at
-                FROM users WHERE LOWER(email) = ? AND active = 1""",
-                (clean,),
-            ).fetchone()
-        if not row:
-            return None
-        return _user_public_dict(row)
-    except Exception as e:
-        print(f"user_by_email error: {e}", flush=True)
-        return None
+    return _user_by_identity(email=email)
+
+
+def _user_by_identity(email="", username=""):
+    return _fleet_users.user_by_identity(_db, email=email, username=username)
 
 
 def _user_list():
-    try:
-        with closing(_db()) as conn:
-            rows = conn.execute(
-                """SELECT id, username, role, email, name, created_at, last_login_at, active,
-                totp_enabled, totp_enabled_at
-                FROM users ORDER BY created_at ASC"""
-            ).fetchall()
-        return [_user_public_dict(r) for r in rows]
-    except Exception as e:
-        print(f"user_list error: {e}", flush=True)
-        return []
+    return _fleet_users.user_list(_db)
 
 
 def _user_create(username, password, role="viewer", email="", name=""):
-    clean_username = (username or "").strip().lower()
-    if not re.fullmatch(r"^[a-zA-Z0-9_.-]{3,32}$", clean_username):
-        raise ValueError("Username harus 3-32 karakter alfanumerik (._- diperbolehkan)")
-    if role not in ("admin", "analyst", "viewer"):
-        role = "viewer"
-    if not password or len(password) < 8:
-        raise ValueError("Password minimal 8 karakter")
-
-    user_id = f"usr_{uuid.uuid4().hex[:12]}"
-    created_at = datetime.now(WITA).isoformat()
-    pass_hash = _hash_password(password)
-    clean_email = (email or "").strip()[:120]
-    clean_name = (name or clean_username).strip()[:100]
-
-    with closing(_db()) as conn, conn:
-        existing = conn.execute("SELECT id FROM users WHERE username = ?", (clean_username,)).fetchone()
-        if existing:
-            raise ValueError(f"Username '{clean_username}' sudah digunakan")
-        conn.execute(
-            """INSERT INTO users (id, username, password_hash, role, email, name, created_at, active)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
-            (user_id, clean_username, pass_hash, role, clean_email, clean_name, created_at),
-        )
-
-    return {
-        "id": user_id,
-        "username": clean_username,
-        "role": role,
-        "email": clean_email,
-        "name": clean_name,
-        "created_at": created_at,
-        "last_login_at": None,
-        "active": True,
-        "totp_enabled": False,
-        "totp_enabled_at": None,
-    }
+    return _fleet_users.user_create(
+        _db, username, password, role=role, email=email, name=name, hash_password_fn=_hash_password
+    )
 
 
 def _user_update(user_id, updates):
-    clean_id = str(user_id).strip()
-    if not clean_id:
-        raise ValueError("User ID diperlukan")
-
-    with closing(_db()) as conn, conn:
-        row = conn.execute("SELECT * FROM users WHERE id = ?", (clean_id,)).fetchone()
-        if not row:
-            raise ValueError("User tidak ditemukan")
-
-        # Guard: tidak boleh menonaktifkan atau demote admin terakhir
-        new_role = updates.get("role", row["role"])
-        new_active = int(updates.get("active", row["active"]))
-        if row["role"] == "admin" and (new_role != "admin" or new_active == 0):
-            admin_count = conn.execute(
-                "SELECT count(*) FROM users WHERE role = 'admin' AND active = 1 AND id != ?",
-                (clean_id,),
-            ).fetchone()[0]
-            if admin_count < 1:
-                raise ValueError("Tidak dapat mengubah role atau menonaktifkan akun Admin aktif terakhir")
-
-        set_clauses = []
-        params = []
-        if "role" in updates and updates["role"] in ("admin", "analyst", "viewer"):
-            set_clauses.append("role = ?")
-            params.append(updates["role"])
-        if "active" in updates:
-            set_clauses.append("active = ?")
-            params.append(1 if updates["active"] else 0)
-        if "email" in updates:
-            set_clauses.append("email = ?")
-            params.append(str(updates["email"]).strip()[:120])
-        if "name" in updates:
-            set_clauses.append("name = ?")
-            params.append(str(updates["name"]).strip()[:100])
-        if "password" in updates and updates["password"]:
-            pwd = str(updates["password"])
-            if len(pwd) < 8:
-                raise ValueError("Password baru minimal 8 karakter")
-            set_clauses.append("password_hash = ?")
-            params.append(_hash_password(pwd))
-
-        if not set_clauses:
-            return _user_public_dict(row)
-
-        params.append(clean_id)
-        conn.execute(f"UPDATE users SET {', '.join(set_clauses)} WHERE id = ?", params)
-        updated = conn.execute(
-            """SELECT id, username, role, email, name, created_at, last_login_at, active,
-            totp_enabled, totp_enabled_at FROM users WHERE id = ?""",
-            (clean_id,),
-        ).fetchone()
-        return _user_public_dict(updated)
+    return _fleet_users.user_update(_db, user_id, updates, hash_password_fn=_hash_password)
 
 
 def _user_delete(user_id):
-    clean_id = str(user_id).strip()
-    with closing(_db()) as conn, conn:
-        row = conn.execute("SELECT * FROM users WHERE id = ?", (clean_id,)).fetchone()
-        if not row:
-            return False
-        if row["role"] == "admin":
-            admin_count = conn.execute(
-                "SELECT count(*) FROM users WHERE role = 'admin' AND active = 1 AND id != ?",
-                (clean_id,),
-            ).fetchone()[0]
-            if admin_count < 1:
-                raise ValueError("Tidak dapat menghapus akun Admin aktif terakhir")
-        conn.execute("DELETE FROM users WHERE id = ?", (clean_id,))
-        return True
+    return _fleet_users.user_delete(_db, user_id)
 
 
 def _user_authenticate(username, password):
-    clean_username = (username or "").strip().lower()
-    if not clean_username or not password:
-        return None
-    try:
-        with closing(_db()) as conn:
-            row = conn.execute(
-                "SELECT * FROM users WHERE username = ? AND active = 1",
-                (clean_username,),
-            ).fetchone()
-        if not row:
-            return None
-        if not _verify_password(password, row["password_hash"]):
-            return None
-
-        totp_enabled = bool(row["totp_enabled"])
-        if not totp_enabled:
-            now_iso = datetime.now(WITA).isoformat()
-            with closing(_db()) as conn, conn:
-                conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now_iso, row["id"]))
-
-        return {
-            "id": row["id"],
-            "username": row["username"],
-            "role": row["role"],
-            "email": row["email"] or "",
-            "name": row["name"] or "",
-            "totp_enabled": totp_enabled,
-        }
-    except Exception as e:
-        print(f"user_authenticate error: {e}", flush=True)
-        return None
+    return _fleet_users.user_authenticate(_db, username, password, verify_password_fn=_verify_password)
 
 
 def _user_touch_login(username="", email=""):
-    """Catat timestamp login terakhir untuk sesi SSO, 2FA OTP, atau token master."""
-    clean_email = (email or "").strip().lower()
-    clean_user = (username or "").strip().lower()
-    if not clean_email and not clean_user:
-        return False
-    now_iso = datetime.now(WITA).isoformat()
-    try:
-        with closing(_db()) as conn, conn:
-            if clean_email:
-                cur = conn.execute(
-                    "UPDATE users SET last_login_at = ? WHERE LOWER(email) = ? AND active = 1",
-                    (now_iso, clean_email),
-                )
-                if cur.rowcount > 0:
-                    return True
-            if clean_user:
-                cur = conn.execute(
-                    "UPDATE users SET last_login_at = ? WHERE username = ? AND active = 1",
-                    (now_iso, clean_user),
-                )
-                return cur.rowcount > 0
-    except Exception as e:
-        print(f"user_touch_login error: {e}", flush=True)
-    return False
+    return _fleet_users.user_touch_login(_db, username=username, email=email)
 
 
 def _user_find_by_identity(conn, username="", email="", user_id=""):
-    clean_id = (user_id or "").strip()
-    if clean_id:
-        row = conn.execute("SELECT * FROM users WHERE id = ? AND active = 1", (clean_id,)).fetchone()
-        if row:
-            return row
-    clean_email = (email or "").strip().lower()
-    if clean_email:
-        row = conn.execute(
-            "SELECT * FROM users WHERE LOWER(email) = ? AND active = 1",
-            (clean_email,),
-        ).fetchone()
-        if row:
-            return row
-    clean_user = (username or "").strip().lower()
-    if clean_user:
-        row = conn.execute(
-            "SELECT * FROM users WHERE username = ? AND active = 1",
-            (clean_user,),
-        ).fetchone()
-        if row:
-            return row
-    return None
+    return _fleet_users.user_find_by_identity(conn, username=username, email=email, user_id=user_id)
 
 
 def _parse_recovery_hashes(raw):
-    if not raw:
-        return []
-    try:
-        parsed = json.loads(raw)
-        return [str(x) for x in parsed] if isinstance(parsed, list) else []
-    except Exception:
-        return []
+    return _fleet_users.parse_recovery_hashes(raw)
 
 
 def _user_mfa_status(username="", email=""):
-    with closing(_db()) as conn:
-        row = _user_find_by_identity(conn, username=username, email=email)
-    if not row:
-        return {
-            "exists": False,
-            "totp_enabled": False,
-            "totp_enabled_at": None,
-            "recovery_remaining": 0,
-        }
-    hashes = _parse_recovery_hashes(row["totp_recovery_hashes"])
-    return {
-        "exists": True,
-        "id": row["id"],
-        "username": row["username"],
-        "email": row["email"] or "",
-        "totp_enabled": bool(row["totp_enabled"]),
-        "totp_enabled_at": row["totp_enabled_at"],
-        "recovery_remaining": len(hashes),
-    }
+    return _fleet_users.user_mfa_status(_db, username=username, email=email)
 
 
 def _user_mfa_setup_start(username="", email="", issuer=_fleet_totp.DEFAULT_ISSUER):
-    with closing(_db()) as conn, conn:
-        row = _user_find_by_identity(conn, username=username, email=email)
-        if not row:
-            raise ValueError("Akun pengguna tidak ditemukan di database lokal")
-        secret = _fleet_totp.generate_totp_secret()
-        secret_enc = _fleet_sec.encrypt_secret(secret)
-        conn.execute(
-            "UPDATE users SET totp_pending_secret_enc = ? WHERE id = ?",
-            (secret_enc, row["id"]),
-        )
-        account = row["email"] or row["username"]
-        return {
-            "secret": secret,
-            "otpauth_uri": _fleet_totp.build_otpauth_uri(secret, account, issuer=issuer),
-            "account": account,
-            "issuer": issuer,
-            "username": row["username"],
-        }
+    return _fleet_users.user_mfa_setup_start(_db, username=username, email=email, issuer=issuer)
 
 
 def _user_mfa_setup_confirm(username="", email="", code="", now=None):
-    with _fleet_locks.MFA_LOCK, closing(_db()) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        row = _user_find_by_identity(conn, username=username, email=email)
-        if not row:
-            raise ValueError("Akun pengguna tidak ditemukan")
-        pending_enc = row["totp_pending_secret_enc"] or ""
-        if not pending_enc:
-            raise ValueError("Sesi setup Authenticator belum dimulai atau sudah kedaluwarsa")
-        secret = _fleet_sec.decrypt_secret(pending_enc)
-        if not secret:
-            raise ValueError("Gagal mendekripsi secret TOTP")
-        ok, matched_step = _fleet_totp.verify_totp_code(secret, code, now=now)
-        if not ok or matched_step is None:
-            raise ValueError("Kode 6-digit Authenticator tidak valid")
-
-        recovery_codes = _fleet_totp.generate_recovery_codes()
-        recovery_hashes = _fleet_totp.hash_recovery_codes(recovery_codes)
-        now_iso = datetime.now(WITA).isoformat()
-        conn.execute(
-            """UPDATE users SET
-                totp_enabled = 1,
-                totp_secret_enc = ?,
-                totp_pending_secret_enc = NULL,
-                totp_recovery_hashes = ?,
-                totp_last_step = ?,
-                totp_enabled_at = ?
-            WHERE id = ?""",
-            (
-                _fleet_sec.encrypt_secret(secret),
-                json.dumps(recovery_hashes),
-                matched_step,
-                now_iso,
-                row["id"],
-            ),
-        )
-        return {
-            "enabled": True,
-            "username": row["username"],
-            "totp_enabled_at": now_iso,
-            "recovery_codes": recovery_codes,
-            "recovery_remaining": len(recovery_codes),
-        }
+    return _fleet_users.user_mfa_setup_confirm(_db, username=username, email=email, code=code, now=now)
 
 
 def _verify_user_mfa_row(conn, row, code, now=None):
-    secret = _fleet_sec.decrypt_secret(row["totp_secret_enc"] or "")
-    if not secret:
-        return False, None, "Secret TOTP tidak tersedia"
-
-    clean = re.sub(r"[\s-]+", "", str(code or ""))
-    if re.fullmatch(r"\d{6}", clean):
-        ok, matched_step = _fleet_totp.verify_totp_code(
-            secret,
-            clean,
-            now=now,
-            last_step=row["totp_last_step"],
-        )
-        if ok and matched_step is not None:
-            conn.execute(
-                "UPDATE users SET totp_last_step = ? WHERE id = ?",
-                (matched_step, row["id"]),
-            )
-            hashes = _parse_recovery_hashes(row["totp_recovery_hashes"])
-            return True, {"method": "totp", "recovery_remaining": len(hashes)}, None
-        return False, None, "Kode Authenticator tidak valid atau sudah dipakai"
-
-    raw_hashes = row["totp_recovery_hashes"] or ""
-    hashes = _parse_recovery_hashes(raw_hashes)
-    matched, remaining = _fleet_totp.verify_and_consume_recovery_code(hashes, code)
-    if matched:
-        cur = conn.execute(
-            "UPDATE users SET totp_recovery_hashes = ? WHERE id = ? AND COALESCE(totp_recovery_hashes, '') = ?",
-            (json.dumps(remaining), row["id"], raw_hashes),
-        )
-        if cur.rowcount == 1:
-            return True, {"method": "recovery", "recovery_remaining": len(remaining)}, None
-        return False, None, "Recovery code sudah dipakai"
-
-    return False, None, "Kode Authenticator atau recovery code tidak valid"
+    return _fleet_users.verify_user_mfa_row(conn, row, code, now=now)
 
 
 def _user_mfa_verify(username="", email="", code="", complete_login=False, now=None):
-    with _fleet_locks.MFA_LOCK, closing(_db()) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        row = _user_find_by_identity(conn, username=username, email=email)
-        if not row:
-            return False, None, "Akun pengguna tidak ditemukan"
-        if not bool(row["totp_enabled"]):
-            return False, None, "MFA Authenticator belum diaktifkan pada akun ini"
-        ok, meta, err = _verify_user_mfa_row(conn, row, code, now=now)
-        if not ok:
-            return False, None, err
-        if complete_login:
-            now_iso = datetime.now(WITA).isoformat()
-            conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now_iso, row["id"]))
-        user_payload = {
-            "id": row["id"],
-            "username": row["username"],
-            "role": row["role"],
-            "email": row["email"] or "",
-            "name": row["name"] or "",
-            "totp_enabled": True,
-        }
-        return True, {**(meta or {}), "user": user_payload}, None
+    return _fleet_users.user_mfa_verify(_db, username=username, email=email, code=code, complete_login=complete_login, now=now)
 
 
 def _user_mfa_disable(username="", email="", user_id="", code="", admin_override=False, now=None):
-    with _fleet_locks.MFA_LOCK, closing(_db()) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        row = _user_find_by_identity(conn, username=username, email=email, user_id=user_id)
-        if not row:
-            raise ValueError("Akun pengguna tidak ditemukan")
-        if not admin_override:
-            if not bool(row["totp_enabled"]):
-                raise ValueError("MFA Authenticator belum aktif")
-            ok, _, err = _verify_user_mfa_row(conn, row, code, now=now)
-            if not ok:
-                raise ValueError(err or "Kode verifikasi tidak valid")
-        conn.execute(
-            """UPDATE users SET
-                totp_enabled = 0,
-                totp_secret_enc = NULL,
-                totp_pending_secret_enc = NULL,
-                totp_recovery_hashes = NULL,
-                totp_last_step = NULL,
-                totp_enabled_at = NULL
-            WHERE id = ?""",
-            (row["id"],),
-        )
-        return {"disabled": True, "id": row["id"], "username": row["username"]}
+    return _fleet_users.user_mfa_disable(
+        _db, username=username, email=email, user_id=user_id, code=code, admin_override=admin_override, now=now
+    )
 
 
 def _user_mfa_regenerate_recovery(username="", email="", code="", now=None):
-    with _fleet_locks.MFA_LOCK, closing(_db()) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        row = _user_find_by_identity(conn, username=username, email=email)
-        if not row:
-            raise ValueError("Akun pengguna tidak ditemukan")
-        if not bool(row["totp_enabled"]):
-            raise ValueError("MFA Authenticator belum aktif")
-        secret = _fleet_sec.decrypt_secret(row["totp_secret_enc"] or "")
-        ok, matched_step = _fleet_totp.verify_totp_code(
-            secret,
-            code,
-            now=now,
-            last_step=row["totp_last_step"],
-        )
-        if not ok or matched_step is None:
-            raise ValueError("Masukkan kode 6-digit Authenticator yang valid untuk membuat ulang recovery code")
-        recovery_codes = _fleet_totp.generate_recovery_codes()
-        recovery_hashes = _fleet_totp.hash_recovery_codes(recovery_codes)
-        conn.execute(
-            "UPDATE users SET totp_last_step = ?, totp_recovery_hashes = ? WHERE id = ?",
-            (matched_step, json.dumps(recovery_hashes), row["id"]),
-        )
-        return {
-            "recovery_codes": recovery_codes,
-            "recovery_remaining": len(recovery_codes),
-        }
+    return _fleet_users.user_mfa_regenerate_recovery(_db, username=username, email=email, code=code, now=now)
 
 
-_CF_SYNC_STATE = {
-    "last_synced_at": None,
-    "last_status": "idle",
-    "last_detail": "",
-    "emails_count": 0,
-    "policy_name": "",
-}
+_CF_SYNC_STATE = _fleet_users.CF_SYNC_STATE
 
 
 def _cf_access_config():
-    return {
-        "token": os.environ.get("CLOUDFLARE_API_TOKEN", "").strip(),
-        "account_id": os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip(),
-        "app_id": os.environ.get("CLOUDFLARE_ACCESS_APP_ID", "").strip(),
-        "policy_id": os.environ.get("CLOUDFLARE_ACCESS_POLICY_ID", "").strip(),
-        "api_base": os.environ.get("CLOUDFLARE_API_BASE_URL", "https://api.cloudflare.com/client/v4").strip().rstrip("/"),
-    }
+    return _fleet_users.cf_access_config()
 
 
 def _cf_active_user_emails():
-    emails = set()
-    try:
-        with closing(_db()) as conn:
-            rows = conn.execute(
-                "SELECT email FROM users WHERE active = 1 AND email IS NOT NULL AND TRIM(email) != ''"
-            ).fetchall()
-        for r in rows:
-            em = str(r["email"] or "").strip().lower()
-            if _fleet_sec.is_valid_external_email(em):
-                emails.add(em)
-    except Exception as e:
-        print(f"cf_active_user_emails error: {e}", flush=True)
-    return sorted(emails)
+    return _fleet_users.cf_active_user_emails(_db)
 
 
 def _cf_build_include_rules(existing_include, emails):
-    preserved = []
-    if isinstance(existing_include, list):
-        for rule in existing_include:
-            if isinstance(rule, dict) and "email" not in rule:
-                preserved.append(rule)
-    for em in emails:
-        preserved.append({"email": {"email": em}})
-    return preserved
+    return _fleet_users.cf_build_include_rules(existing_include, emails)
 
 
 def _cf_api_request(url, token, method="GET", payload=None, timeout=12):
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    return _fleet_users.cf_api_request(url, token, method=method, payload=payload, timeout=timeout)
 
 
 def _cf_sync_status_summary():
-    cfg = _cf_access_config()
-    configured = bool(cfg["token"] and cfg["account_id"] and cfg["policy_id"])
-    emails = _cf_active_user_emails()
-    return {
-        "configured": configured,
-        "account_id": cfg["account_id"],
-        "app_id": cfg["app_id"],
-        "policy_id": cfg["policy_id"],
-        "active_emails_count": len(emails),
-        "last_synced_at": _CF_SYNC_STATE.get("last_synced_at"),
-        "last_status": _CF_SYNC_STATE.get("last_status", "idle"),
-        "last_detail": _CF_SYNC_STATE.get("last_detail", ""),
-        "policy_name": _CF_SYNC_STATE.get("policy_name", ""),
-    }
+    return _fleet_users.cf_sync_status_summary(_db)
 
 
 def _sync_cloudflare_access_policy():
-    """Sinkronkan daftar email user aktif ke Cloudflare Zero Trust Access Policy."""
-    with _fleet_locks.CF_SYNC_LOCK:
-        return _sync_cloudflare_access_policy_locked()
-
-
-def _sync_cloudflare_access_policy_locked():
-    cfg = _cf_access_config()
-    emails = _cf_active_user_emails()
-    if not (cfg["token"] and cfg["account_id"] and cfg["policy_id"]):
-        detail = "Belum dikonfigurasi: isi CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, dan CLOUDFLARE_ACCESS_POLICY_ID"
-        _CF_SYNC_STATE.update({
-            "last_status": "unconfigured",
-            "last_detail": detail,
-            "emails_count": len(emails),
-        })
-        return {
-            "configured": False,
-            "synced": False,
-            "status": "unconfigured",
-            "detail": detail,
-            "emails_count": len(emails),
-            "emails": emails,
-        }
-
-    if not emails:
-        detail = "Sinkronisasi dilewati: tidak ada email user aktif (proteksi anti-lockout)"
-        _CF_SYNC_STATE.update({
-            "last_status": "skipped",
-            "last_detail": detail,
-            "emails_count": 0,
-        })
-        return {
-            "configured": True,
-            "synced": False,
-            "status": "skipped",
-            "detail": detail,
-            "emails_count": 0,
-            "emails": [],
-        }
-
-    candidates = []
-    if cfg["app_id"]:
-        candidates.append(
-            f"{cfg['api_base']}/accounts/{cfg['account_id']}/access/apps/{cfg['app_id']}/policies/{cfg['policy_id']}"
-        )
-    candidates.append(
-        f"{cfg['api_base']}/accounts/{cfg['account_id']}/access/policies/{cfg['policy_id']}"
-    )
-
-    last_err = ""
-    for target_url in candidates:
-        try:
-            get_resp = _cf_api_request(target_url, cfg["token"], method="GET")
-            if not isinstance(get_resp, dict) or not get_resp.get("success"):
-                errs = get_resp.get("errors", []) if isinstance(get_resp, dict) else []
-                raise RuntimeError(f"Cloudflare GET policy gagal: {errs or get_resp}")
-
-            policy_obj = get_resp.get("result") or {}
-            # Preserve seluruh field policy yang ada dari GET, hanya ganti include/name/decision
-            put_body = {
-                k: v
-                for k, v in policy_obj.items()
-                if k not in ("id", "uid", "created_at", "updated_at", "reusable")
-                and v is not None
-            }
-            put_body["name"] = policy_obj.get("name") or "SOAR Authorized Users"
-            put_body["decision"] = policy_obj.get("decision") or "allow"
-            put_body["include"] = _cf_build_include_rules(policy_obj.get("include"), emails)
-
-            put_resp = _cf_api_request(target_url, cfg["token"], method="PUT", payload=put_body)
-            if not isinstance(put_resp, dict) or not put_resp.get("success"):
-                errs = put_resp.get("errors", []) if isinstance(put_resp, dict) else []
-                raise RuntimeError(f"Cloudflare PUT policy gagal: {errs or put_resp}")
-
-            synced_at = datetime.now(WITA).isoformat()
-            policy_name = str(put_resp.get("result", {}).get("name") or put_body["name"])
-            detail = f"Tersinkron ke policy '{policy_name}' ({len(emails)} email aktif)"
-            _CF_SYNC_STATE.update({
-                "last_synced_at": synced_at,
-                "last_status": "synced",
-                "last_detail": detail,
-                "emails_count": len(emails),
-                "policy_name": policy_name,
-            })
-            return {
-                "configured": True,
-                "synced": True,
-                "status": "synced",
-                "detail": detail,
-                "policy_name": policy_name,
-                "emails_count": len(emails),
-                "emails": emails,
-                "synced_at": synced_at,
-            }
-        except urllib.error.HTTPError as he:
-            err_body = ""
-            try:
-                err_body = he.read().decode("utf-8", errors="replace")[:300]
-            except Exception:
-                pass
-            last_err = f"HTTP {he.code}: {err_body or he.reason}"
-            # Jika app-scoped URL mengembalikan 404 dan masih ada kandidat reusable policy, lanjut coba
-            if he.code == 404 and target_url != candidates[-1]:
-                continue
-            break
-        except Exception as e:
-            last_err = str(e)
-            break
-
-    detail = f"Gagal sinkron Cloudflare Access: {last_err}"
-    print(f"sync_cloudflare_access_policy error: {detail}", flush=True)
-    _CF_SYNC_STATE.update({
-        "last_status": "error",
-        "last_detail": detail,
-        "emails_count": len(emails),
-    })
-    return {
-        "configured": True,
-        "synced": False,
-        "status": "error",
-        "detail": detail,
-        "emails_count": len(emails),
-        "emails": emails,
-    }
+    return _fleet_users.sync_cloudflare_access_policy(_db, cf_api_request_fn=_cf_api_request)
 
 
 def _load_enrolled_agents(conn):
-    try:
-        cur = conn.execute("SELECT agent_id, poll_token FROM enrolled_agents WHERE status = 'active'")
-        count = 0
-        for row in cur.fetchall():
-            aid = str(row[0]).strip()
-            token = str(row[1]).strip()
-            if _valid_agent_id(aid) and len(token) >= MIN_RUNTIME_SECRET_LENGTH:
-                FLEET_AGENT_POLL_TOKENS[aid] = token
-                count += 1
-        if count > 0:
-            print(f"enrolled agents dimuat dari database: {count} agent", flush=True)
-    except Exception as e:
-        print(f"gagal memuat enrolled agents dari database: {e}", flush=True)
+    return _fleet_enroll.load_enrolled_agents(
+        conn, FLEET_AGENT_POLL_TOKENS, _valid_agent_id, MIN_RUNTIME_SECRET_LENGTH
+    )
 
 
 def _enroll_request_create(hostname, os_name="linux", arch="x86_64", ip=""):
-    clean_host = (hostname or "workstation").strip()[:64]
-    clean_os = (os_name or "linux").strip().lower()[:32]
-    clean_arch = (arch or "x86_64").strip()[:32]
-    clean_ip = (ip or "").strip()[:64]
-    req_id = f"req_{uuid.uuid4().hex[:12]}"
-    claim_secret = secrets.token_hex(24)
-    claim_secret_hash = _hash_api_key(claim_secret)
-    created_at = datetime.now(WITA).isoformat()
-
-    with closing(_db()) as conn, conn:
-        conn.execute(
-            """INSERT INTO agent_enrollment_requests
-            (id, hostname, os, arch, ip, status, claim_secret_hash, created_at)
-            VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)""",
-            (req_id, clean_host, clean_os, clean_arch, clean_ip, claim_secret_hash, created_at),
-        )
-
-    return {
-        "request_id": req_id,
-        "claim_secret": claim_secret,
-        "hostname": clean_host,
-        "os": clean_os,
-        "arch": clean_arch,
-        "ip": clean_ip,
-        "status": "pending",
-        "created_at": created_at,
-    }
+    return _fleet_enroll.enroll_request_create(
+        _db, _hash_api_key, hostname, os_name=os_name, arch=arch, ip=ip
+    )
 
 
 def _enroll_request_get(req_id):
-    clean_id = str(req_id).strip()
-    if not clean_id:
-        return None
-    try:
-        with closing(_db()) as conn:
-            row = conn.execute(
-                """SELECT id, hostname, os, arch, ip, status, agent_id, poll_token,
-                          claim_secret_hash, token_claimed_at, created_at, updated_at, approved_by
-                FROM agent_enrollment_requests WHERE id = ?""",
-                (clean_id,),
-            ).fetchone()
-            if not row:
-                return None
-            return {
-                "id": row["id"],
-                "hostname": row["hostname"],
-                "os": row["os"],
-                "arch": row["arch"],
-                "ip": row["ip"],
-                "status": row["status"],
-                "agent_id": row["agent_id"],
-                "poll_token": row["poll_token"],
-                "claim_secret_hash": row["claim_secret_hash"],
-                "token_claimed_at": row["token_claimed_at"],
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-                "approved_by": row["approved_by"],
-            }
-    except Exception as e:
-        print(f"enroll_request_get error: {e}", flush=True)
-        return None
+    return _fleet_enroll.enroll_request_get(_db, req_id)
 
 
 def _enroll_claim_status(req_id, claim_secret=""):
-    """Ambil status enrollment dengan one-time pickup poll_token (TTL 15 menit)."""
-    req = _enroll_request_get(req_id)
-    if not req:
-        return None, 404, "request tidak ditemukan"
-    expected_hash = (req.get("claim_secret_hash") or "").strip()
-    if expected_hash:
-        provided = str(claim_secret or "").strip()
-        if not provided or not hmac.compare_digest(_hash_api_key(provided), expected_hash):
-            return None, 403, "claim_secret tidak valid"
-    poll_token = None
-    if req["status"] == "approved" and req.get("poll_token") and not req.get("token_claimed_at"):
-        # Cek TTL 15 menit sejak approval
-        updated_epoch = _ts_epoch(req.get("updated_at") or req.get("created_at"))
-        if not updated_epoch or (time.time() - updated_epoch <= 900):
-            poll_token = req["poll_token"]
-            now_iso = datetime.now(WITA).isoformat()
-            with closing(_db()) as conn, conn:
-                conn.execute(
-                    "UPDATE agent_enrollment_requests SET poll_token = NULL, token_claimed_at = ? WHERE id = ?",
-                    (now_iso, req["id"]),
-                )
-    return {
-        "status": req["status"],
-        "agent_id": req.get("agent_id"),
-        "agent_name": f"agent-{req.get('hostname')}",
-        "poll_token": poll_token,
-    }, 200, None
+    return _fleet_enroll.enroll_claim_status(_db, _hash_api_key, _ts_epoch, req_id, claim_secret=claim_secret)
 
 
 def _enroll_requests_list(status_filter=None):
-    try:
-        with closing(_db()) as conn:
-            if status_filter:
-                rows = conn.execute(
-                    """SELECT id, hostname, os, arch, ip, status, agent_id, poll_token, created_at, updated_at, approved_by
-                    FROM agent_enrollment_requests WHERE status = ? ORDER BY created_at DESC LIMIT 100""",
-                    (status_filter,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """SELECT id, hostname, os, arch, ip, status, agent_id, poll_token, created_at, updated_at, approved_by
-                    FROM agent_enrollment_requests ORDER BY created_at DESC LIMIT 100"""
-                ).fetchall()
-
-            return [
-                {
-                    "id": r["id"],
-                    "hostname": r["hostname"],
-                    "os": r["os"],
-                    "arch": r["arch"],
-                    "ip": r["ip"],
-                    "status": r["status"],
-                    "agent_id": r["agent_id"],
-                    "created_at": r["created_at"],
-                    "updated_at": r["updated_at"],
-                    "approved_by": r["approved_by"],
-                }
-                for r in rows
-            ]
-    except Exception as e:
-        print(f"enroll_requests_list error: {e}", flush=True)
-        return []
+    return _fleet_enroll.enroll_requests_list(_db, status_filter=status_filter)
 
 
 def _next_agent_id(conn):
-    existing_ids = set()
-    for k in FLEET_AGENT_POLL_TOKENS.keys():
-        if str(k).isdigit():
-            existing_ids.add(int(k))
-    try:
-        for row in conn.execute("SELECT agent_id FROM enrolled_agents").fetchall():
-            aid = str(row[0]).strip()
-            if aid.isdigit():
-                existing_ids.add(int(aid))
-    except Exception:
-        pass
-
-    if existing_ids:
-        next_val = max(existing_ids) + 1
-    else:
-        next_val = 4
-    return f"{next_val:03d}"
+    return _fleet_enroll.next_agent_id(conn, FLEET_AGENT_POLL_TOKENS)
 
 
 def _enroll_request_approve(req_id, custom_agent_id=None, custom_name=None, approved_by="admin"):
-    clean_id = str(req_id).strip()
-    conn = sqlite3.connect(EVENTS_DB, timeout=10, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA busy_timeout=10000")
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT * FROM agent_enrollment_requests WHERE id = ?", (clean_id,)
-        ).fetchone()
-        if not row:
-            conn.execute("ROLLBACK")
-            raise ValueError("Permohonan enrollment tidak ditemukan")
-        if row["status"] != "pending":
-            conn.execute("ROLLBACK")
-            raise ValueError(f"Permohonan sudah berstatus '{row['status']}'")
-
-        if custom_agent_id and _valid_agent_id(str(custom_agent_id).strip()):
-            agent_id = str(custom_agent_id).strip()
-        else:
-            agent_id = _next_agent_id(conn)
-
-        agent_name = (custom_name or f"agent-{row['hostname']}").strip()[:64]
-        poll_token = secrets.token_hex(24)
-        now_iso = datetime.now(WITA).isoformat()
-
-        conn.execute(
-            """INSERT OR REPLACE INTO enrolled_agents
-            (agent_id, hostname, name, poll_token, os, ip, enrolled_at, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'active')""",
-            (agent_id, row["hostname"], agent_name, poll_token, row["os"], row["ip"], now_iso),
-        )
-
-        conn.execute(
-            """UPDATE agent_enrollment_requests
-            SET status = 'approved', agent_id = ?, poll_token = ?, updated_at = ?, approved_by = ?
-            WHERE id = ?""",
-            (agent_id, poll_token, now_iso, approved_by, clean_id),
-        )
-        conn.execute("COMMIT")
-        with _fleet_locks.STATE_LOCK:
-            FLEET_AGENT_POLL_TOKENS[agent_id] = poll_token
-    except Exception:
-        try:
-            conn.execute("ROLLBACK")
-        except Exception:
-            pass
-        raise
-    finally:
-        conn.close()
-
-    return {
-        "request_id": clean_id,
-        "status": "approved",
-        "agent_id": agent_id,
-        "agent_name": agent_name,
-        "poll_token": poll_token,
-        "approved_at": now_iso,
-        "approved_by": approved_by,
-    }
+    return _fleet_enroll.enroll_request_approve(
+        EVENTS_DB, FLEET_AGENT_POLL_TOKENS, _valid_agent_id, req_id,
+        custom_agent_id=custom_agent_id, custom_name=custom_name, approved_by=approved_by
+    )
 
 
 def _enroll_request_reject(req_id, rejected_by="admin"):
-    clean_id = str(req_id).strip()
-    with closing(_db()) as conn, conn:
-        row = conn.execute(
-            "SELECT * FROM agent_enrollment_requests WHERE id = ?", (clean_id,)
-        ).fetchone()
-        if not row:
-            raise ValueError("Permohonan enrollment tidak ditemukan")
-        if row["status"] != "pending":
-            raise ValueError(f"Permohonan sudah berstatus '{row['status']}'")
-
-        now_iso = datetime.now(WITA).isoformat()
-        conn.execute(
-            """UPDATE agent_enrollment_requests
-            SET status = 'rejected', updated_at = ?, approved_by = ?
-            WHERE id = ?""",
-            (now_iso, rejected_by, clean_id),
-        )
-
-    return {"request_id": clean_id, "status": "rejected", "updated_at": now_iso}
+    return _fleet_enroll.enroll_request_reject(_db, req_id, rejected_by=rejected_by)
 
 
 def _enroll_agent_revoke(agent_id, revoked_by="admin", reason="", remove_heartbeat=False):
-    aid = str(agent_id or "").strip()
-    if not _valid_agent_id(aid):
-        raise ValueError("agent_id tidak valid")
-    now_iso = datetime.now(WITA).isoformat()
-    found = False
-    with _fleet_locks.STATE_LOCK:
-        if aid in FLEET_AGENT_POLL_TOKENS:
-            FLEET_AGENT_POLL_TOKENS.pop(aid, None)
-            found = True
-        if aid in HEARTBEATS:
-            found = True
-            if remove_heartbeat:
-                HEARTBEATS.pop(aid, None)
-            else:
-                HEARTBEATS[aid]["last_seen"] = 0
-                HEARTBEATS[aid]["revoked"] = True
-            _save_state(force=True)
-    with _fleet_locks.COMMANDS_LOCK:
-        COMMANDS.pop(aid, None)
-
-    try:
-        with closing(_db()) as conn, conn:
-            cur = conn.execute(
-                "UPDATE enrolled_agents SET status = 'revoked' WHERE agent_id = ?",
-                (aid,),
-            )
-            if cur.rowcount > 0:
-                found = True
-            conn.execute(
-                """UPDATE agent_enrollment_requests
-                   SET status = 'revoked', updated_at = ?, approved_by = ?
-                   WHERE agent_id = ? AND status = 'approved'""",
-                (now_iso, revoked_by, aid),
-            )
-            conn.execute(
-                """UPDATE commands
-                   SET status = 'expired', completed_at = ?, output = 'Agent token revoked'
-                   WHERE agent_id = ? AND status = 'queued'""",
-                (now_iso, aid),
-            )
-    except Exception as e:
-        print(f"enroll_agent_revoke db error: {e}", flush=True)
-
-    if not found:
-        raise ValueError(f"Agent '{aid}' tidak ditemukan")
-
-    return {
-        "agent_id": aid,
-        "status": "revoked",
-        "revoked_at": now_iso,
-        "revoked_by": revoked_by,
-        "reason": str(reason or "").strip()[:256],
-        "removed_from_roster": bool(remove_heartbeat),
-    }
+    return _fleet_enroll.enroll_agent_revoke(
+        _db, FLEET_AGENT_POLL_TOKENS, HEARTBEATS, COMMANDS, _save_state, _valid_agent_id,
+        agent_id, revoked_by=revoked_by, reason=reason, remove_heartbeat=remove_heartbeat
+    )
 
 
 def _enroll_agent_rotate_token(agent_id, rotated_by="admin"):
-    aid = str(agent_id or "").strip()
-    if not _valid_agent_id(aid):
-        raise ValueError("agent_id tidak valid")
-    with _fleet_locks.STATE_LOCK:
-        hb = dict(HEARTBEATS.get(aid) or {})
-        in_tokens = aid in FLEET_AGENT_POLL_TOKENS
-
-    db_row = None
-    try:
-        with closing(_db()) as conn:
-            db_row = conn.execute(
-                "SELECT * FROM enrolled_agents WHERE agent_id = ?", (aid,)
-            ).fetchone()
-    except Exception:
-        pass
-
-    if not (in_tokens or hb or db_row):
-        raise ValueError(f"Agent '{aid}' tidak ditemukan")
-
-    new_token = secrets.token_hex(24)
-    now_iso = datetime.now(WITA).isoformat()
-    hostname = (db_row["hostname"] if db_row else None) or hb.get("name") or f"agent-{aid}"
-    name = (db_row["name"] if db_row else None) or hb.get("name") or f"agent-{aid}"
-    os_name = (db_row["os"] if db_row else None) or hb.get("os") or "linux"
-    ip_addr = (db_row["ip"] if db_row else None) or hb.get("ip") or ""
-
-    with closing(_db()) as conn, conn:
-        conn.execute(
-            """INSERT INTO enrolled_agents
-               (agent_id, hostname, name, poll_token, os, ip, enrolled_at, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
-               ON CONFLICT(agent_id) DO UPDATE SET
-                   poll_token = excluded.poll_token,
-                   status = 'active'""",
-            (aid, hostname, name, new_token, os_name, ip_addr, now_iso),
-        )
-
-    with _fleet_locks.STATE_LOCK:
-        FLEET_AGENT_POLL_TOKENS[aid] = new_token
-        if aid in HEARTBEATS:
-            HEARTBEATS[aid].pop("revoked", None)
-
-    return {
-        "agent_id": aid,
-        "agent_name": name,
-        "poll_token": new_token,
-        "token_prefix": f"{new_token[:8]}...{new_token[-4:]}",
-        "rotated_at": now_iso,
-        "rotated_by": rotated_by,
-    }
+    return _fleet_enroll.enroll_agent_rotate_token(
+        _db, FLEET_AGENT_POLL_TOKENS, HEARTBEATS, _valid_agent_id, agent_id, rotated_by=rotated_by
+    )
 
 
 def _generate_linux_installer_script(server_origin):
@@ -3150,129 +2241,33 @@ def _generate_macos_update_script(server_origin):
 def _generate_windows_update_script(server_origin):
     return _fleet_installers.generate_windows_update_script(server_origin)
 
-DEFAULT_AI_CONFIG = {
-    "enabled": True,
-    "provider": "google",
-    "model": "gemini-2.5-flash",
-    "temperature": 0.3,
-    "max_tokens": 1500,
-    "system_instruction": "You are a senior SOC analyst. Respond in formal Bahasa Indonesia. Write 2-3 concise sentences. Focus on immediate containment and severity.",
-    "api_key": "",
-    "custom_base_url": "",
-    "primary_saved_key_id": "",
-    "fallback_enabled": True,
-    "fallback_provider": "pollinations",
-    "fallback_model": "deepseek/deepseek-v4-flash",
-    "fallback_api_key": "",
-    "fallback_base_url": "",
-    "fallback_saved_key_id": "",
-    "saved_api_keys": [],
-}
-
-PROVIDER_ENV_KEYS = {
-    "google": "GEMINI_API_KEY",
-    "pollinations": "POLLINATIONS_API_KEY",
-    "openai": "OPENAI_API_KEY",
-    "anthropic": "ANTHROPIC_API_KEY",
-    "experiential": "EXPERIENTIAL_API_KEY",
-}
+DEFAULT_AI_CONFIG = _fleet_ai.DEFAULT_AI_CONFIG
+PROVIDER_ENV_KEYS = _fleet_ai.PROVIDER_ENV_KEYS
 
 
 def _merge_ai_defaults(raw):
-    merged = dict(DEFAULT_AI_CONFIG)
-    if isinstance(raw, dict):
-        merged.update(raw)
-    if not isinstance(merged.get("saved_api_keys"), list):
-        merged["saved_api_keys"] = []
-    return merged
+    return _fleet_ai.merge_ai_defaults(raw)
 
 
 def _resolve_provider_env_key(provider):
-    env_name = PROVIDER_ENV_KEYS.get(str(provider or "").strip().lower(), "")
-    return os.environ.get(env_name, "").strip() if env_name else ""
+    return _fleet_ai.resolve_provider_env_key(provider)
 
 
 def _find_saved_key(saved_keys, key_id):
-    kid = str(key_id or "").strip()
-    if not kid or not isinstance(saved_keys, list):
-        return None
-    for item in saved_keys:
-        if isinstance(item, dict) and str(item.get("id", "")).strip() == kid:
-            return item
-    return None
+    return _fleet_ai.find_saved_key(saved_keys, key_id)
 
 
 def _sanitize_discovered_models(raw_models):
-    if not isinstance(raw_models, list):
-        return []
-    cleaned = []
-    seen = set()
-    for m in raw_models[:1000]:
-        if not isinstance(m, dict):
-            continue
-        mid = str(m.get("id", "")).strip()
-        if not mid or mid in seen:
-            continue
-        seen.add(mid)
-        entry = {
-            "id": mid,
-            "label": str(m.get("label") or mid).strip(),
-            "free": bool(m.get("free", False)),
-            "chat_supported": bool(m.get("chat_supported", True)),
-        }
-        if m.get("context_window") is not None:
-            try:
-                entry["context_window"] = int(m["context_window"])
-            except (TypeError, ValueError):
-                pass
-        cleaned.append(entry)
-    return cleaned
+    return _fleet_ai.sanitize_discovered_models(raw_models)
 
 
 def _sanitize_saved_key_entry(item, existing_by_id):
-    if not isinstance(item, dict):
-        return None
-    kid = str(item.get("id") or "").strip() or f"key_{uuid.uuid4().hex[:10]}"
-    prev = existing_by_id.get(kid, {})
-    raw_in = str(item.get("api_key") or "").strip()
-    if item.get("clear_api_key"):
-        final_key = ""
-    elif raw_in and "•" not in raw_in:
-        final_key = raw_in
-    else:
-        final_key = str(prev.get("api_key") or "").strip()
-
-    models = (
-        _sanitize_discovered_models(item.get("models"))
-        if "models" in item
-        else _sanitize_discovered_models(prev.get("models", []))
-    )
-    return {
-        "id": kid,
-        "name": str(item.get("name") or prev.get("name") or "Saved Key").strip()[:80],
-        "provider": str(item.get("provider") or prev.get("provider") or "google").strip().lower(),
-        "model": str(item.get("model") or prev.get("model") or "").strip(),
-        "base_url": str(item.get("base_url") if "base_url" in item else prev.get("base_url") or "").strip(),
-        "api_key": final_key,
-        "models": models,
-        "models_updated_at": str(
-            item.get("models_updated_at") if "models_updated_at" in item else prev.get("models_updated_at") or ""
-        ).strip(),
-    }
+    return _fleet_ai.sanitize_saved_key_entry(item, existing_by_id)
 
 
 def _resolve_ai_key(inline_key, saved_key_id, stored_ai, slot_key_field="api_key", provider=""):
-    s = str(inline_key or "").strip()
-    if s and "•" not in s:
-        return s
-    saved = _find_saved_key((stored_ai or {}).get("saved_api_keys"), saved_key_id)
-    if saved and str(saved.get("api_key") or "").strip():
-        return str(saved["api_key"]).strip()
-    if slot_key_field and stored_ai:
-        slot_val = str(stored_ai.get(slot_key_field) or "").strip()
-        if slot_val:
-            return slot_val
-    return _resolve_provider_env_key(provider)
+    return _fleet_ai.resolve_ai_key(inline_key, saved_key_id, stored_ai, slot_key_field=slot_key_field, provider=provider)
+
 
 DEFAULT_THREAT_INTEL_CONFIG = {
     "consensus_mode": "ensemble",
@@ -3524,43 +2519,13 @@ def _update_system_settings(payload, updated_by="admin"):
     return _get_masked_settings()
 
 
-_OPENAI_COMPAT_BASES = {
-    "openai": "https://api.openai.com/v1",
-    "pollinations": "https://gen.pollinations.ai/v1",
-    "experiential": "https://api.experientiallabs.ai/v1",
-}
-
-_OPENAI_COMPAT_DEFAULTS = {
-    "openai": "gpt-4o-mini",
-    "pollinations": "deepseek/deepseek-v4-flash",
-    "experiential": "gpt-6-luna:free",
-}
-
-_NON_CHAT_EXPERIENTIAL_MODELS = {
-    "clef",
-    "clef:free",
-    "clef-flash",
-    "gemini-decision-1",
-    "gpt-6-luna-decisions",
-    "gpt-6-luna-decisions:free",
-    "jev-latest",
-    "jev-latest:free",
-}
+_OPENAI_COMPAT_BASES = _fleet_ai.OPENAI_COMPAT_BASES
+_OPENAI_COMPAT_DEFAULTS = _fleet_ai.OPENAI_COMPAT_DEFAULTS
+_NON_CHAT_EXPERIENTIAL_MODELS = _fleet_ai.NON_CHAT_EXPERIENTIAL_MODELS
 
 
 def _format_http_error(exc, effective_key=""):
-    detail = ""
-    if isinstance(exc, urllib.error.HTTPError):
-        try:
-            body = exc.read().decode("utf-8", errors="replace").strip()[:2000]
-            detail = f"HTTP {exc.code}: {body or exc.reason}"
-        except Exception:
-            detail = f"HTTP {exc.code}: {exc.reason}"
-    else:
-        detail = str(exc)
-    if effective_key and len(effective_key) > 6:
-        detail = detail.replace(effective_key, "[REDACTED]")
-    return detail
+    return _fleet_ai.format_http_error(exc, effective_key=effective_key)
 
 
 def _invoke_ai_provider(
@@ -3573,402 +2538,24 @@ def _invoke_ai_provider(
     max_tokens=300,
     system_instruction=None,
 ):
-    start_t = time.time()
-    prov = str(provider or "google").strip().lower()
-    model_id = str(model_name or "").strip()
-    clean_prompt = prompt or "Uji inferensi model untuk triage keamanan SOAR"
-    effective_key = (api_key or "").strip()
-    if "•" in effective_key:
-        effective_key = ""
-    if not effective_key:
-        effective_key = _resolve_provider_env_key(prov)
-    clean_base = str(base_url or "").strip().rstrip("/")
-    try:
-        temp = max(0.0, min(2.0, float(temperature) if temperature is not None else 0.3))
-    except (TypeError, ValueError):
-        temp = 0.3
-    try:
-        tok = max(1, min(8192, int(max_tokens) if max_tokens is not None else 300))
-    except (TypeError, ValueError):
-        tok = 300
-    sys_inst = str(system_instruction or "").strip()
-
-    if prov == "google":
-        if not effective_key:
-            return {"success": False, "provider": prov, "model": model_id or "gemini-2.5-flash", "error": "API Key Google Gemini belum dikonfigurasi"}
-        model_id = model_id or "gemini-2.5-flash"
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
-        try:
-            _fleet_sec.validate_outbound_url(url)
-        except ValueError as ve:
-            return {"success": False, "provider": prov, "model": model_id, "error": str(ve)}
-        body_data = {
-            "contents": [{"parts": [{"text": clean_prompt}]}],
-            "generationConfig": {"temperature": temp, "maxOutputTokens": tok},
-        }
-        if sys_inst:
-            body_data["systemInstruction"] = {"parts": [{"text": sys_inst}]}
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(body_data).encode("utf-8"),
-            headers={"Content-Type": "application/json", "x-goog-api-key": effective_key},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                res_json = json.loads(resp.read().decode("utf-8"))
-                parts = res_json.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])
-                text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
-                latency = int((time.time() - start_t) * 1000)
-                if not text.strip():
-                    AI_CIRCUIT_BREAKER.record_failure(prov, "empty response")
-                    return {"success": False, "provider": prov, "model": model_id, "error": "Gemini mengembalikan respons kosong"}
-                AI_CIRCUIT_BREAKER.record_success(prov)
-                return {
-                    "success": True,
-                    "model": model_id,
-                    "provider": "google",
-                    "latency_ms": latency,
-                    "response": text.strip(),
-                }
-        except Exception as e:
-            err_msg = _format_http_error(e, effective_key)
-            immediate = isinstance(e, urllib.error.HTTPError) and e.code in (401, 402, 403)
-            AI_CIRCUIT_BREAKER.record_failure(prov, err_msg, immediate_open=immediate)
-            return {"success": False, "provider": prov, "model": model_id, "error": f"Gemini error: {err_msg}"}
-
-    if prov == "anthropic":
-        if not effective_key:
-            return {"success": False, "provider": prov, "model": model_id or "claude-3-5-sonnet-latest", "error": "API Key Anthropic Claude belum dikonfigurasi"}
-        model_id = model_id or "claude-3-5-sonnet-latest"
-        url = f"{clean_base}/messages" if clean_base else "https://api.anthropic.com/v1/messages"
-        try:
-            _fleet_sec.validate_outbound_url(url)
-        except ValueError as ve:
-            return {"success": False, "provider": prov, "model": model_id, "error": str(ve)}
-        body_data = {
-            "model": model_id,
-            "max_tokens": tok,
-            "temperature": temp,
-            "messages": [{"role": "user", "content": clean_prompt}],
-        }
-        if sys_inst:
-            body_data["system"] = sys_inst
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(body_data).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "x-api-key": effective_key,
-                "anthropic-version": "2023-06-01",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=25) as resp:
-                res_json = json.loads(resp.read().decode("utf-8"))
-                blocks = res_json.get("content", [])
-                text = "".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text")
-                latency = int((time.time() - start_t) * 1000)
-                if not text.strip():
-                    AI_CIRCUIT_BREAKER.record_failure(prov, "empty response")
-                    return {"success": False, "provider": prov, "model": model_id, "error": "Anthropic mengembalikan respons kosong"}
-                AI_CIRCUIT_BREAKER.record_success(prov)
-                return {
-                    "success": True,
-                    "model": model_id,
-                    "provider": "anthropic",
-                    "latency_ms": latency,
-                    "response": text.strip(),
-                }
-        except Exception as e:
-            err_msg = _format_http_error(e, effective_key)
-            immediate = isinstance(e, urllib.error.HTTPError) and e.code in (401, 402, 403)
-            AI_CIRCUIT_BREAKER.record_failure(prov, err_msg, immediate_open=immediate)
-            return {"success": False, "provider": prov, "model": model_id, "error": f"Anthropic error: {err_msg}"}
-
-    if prov in _OPENAI_COMPAT_BASES or (prov == "custom" and clean_base):
-        if prov in ("openai", "experiential") and not effective_key:
-            label = "OpenAI" if prov == "openai" else "Experiential Labs"
-            return {"success": False, "provider": prov, "model": model_id or _OPENAI_COMPAT_DEFAULTS[prov], "error": f"API Key {label} belum dikonfigurasi"}
-        model_id = model_id or _OPENAI_COMPAT_DEFAULTS.get(prov, "default-model")
-        endpoint_base = clean_base or _OPENAI_COMPAT_BASES.get(prov, "")
-        url = endpoint_base if endpoint_base.endswith("/chat/completions") else f"{endpoint_base}/chat/completions"
-        try:
-            _fleet_sec.validate_outbound_url(url)
-        except ValueError as ve:
-            return {"success": False, "provider": prov, "model": model_id, "error": str(ve)}
-        headers = {"Content-Type": "application/json", "User-Agent": "soar-fleet-monitor/1.0"}
-        if effective_key:
-            headers["Authorization"] = f"Bearer {effective_key}"
-        messages = []
-        if sys_inst:
-            messages.append({"role": "system", "content": sys_inst})
-        messages.append({"role": "user", "content": clean_prompt})
-        body_data = {
-            "model": model_id,
-            "temperature": temp,
-            "messages": messages,
-        }
-        if prov == "openai":
-            body_data["max_completion_tokens"] = tok
-        else:
-            body_data["max_tokens"] = tok
-
-        last_exc = None
-        last_err_msg = ""
-        res_json = None
-        for _attempt in range(3):
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(body_data).encode("utf-8"),
-                headers=headers,
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=25) as resp:
-                    res_json = json.loads(resp.read().decode("utf-8"))
-                break
-            except Exception as e:
-                last_exc = e
-                last_err_msg = _format_http_error(e, effective_key)
-                if isinstance(e, urllib.error.HTTPError) and e.code == 400:
-                    err_lower = last_err_msg.lower()
-                    adjusted = False
-                    if "max_tokens" in body_data and "max_tokens" in err_lower and "max_completion_tokens" in err_lower:
-                        body_data["max_completion_tokens"] = body_data.pop("max_tokens")
-                        adjusted = True
-                    elif (
-                        "max_completion_tokens" in body_data
-                        and "max_completion_tokens" in err_lower
-                        and ("unsupported" in err_lower or "not supported" in err_lower)
-                    ):
-                        body_data["max_tokens"] = body_data.pop("max_completion_tokens")
-                        adjusted = True
-                    if (
-                        "temperature" in body_data
-                        and "temperature" in err_lower
-                        and ("unsupported" in err_lower or "not supported" in err_lower or "does not support" in err_lower)
-                    ):
-                        body_data.pop("temperature", None)
-                        adjusted = True
-                    if adjusted:
-                        continue
-                break
-
-        if res_json is not None:
-            msg = res_json.get("choices", [{}])[0].get("message", {})
-            text = (msg.get("content") if isinstance(msg, dict) else "") or ""
-            latency = int((time.time() - start_t) * 1000)
-            if not str(text).strip():
-                AI_CIRCUIT_BREAKER.record_failure(prov, "empty response")
-                return {"success": False, "provider": prov, "model": model_id, "error": f"{prov} mengembalikan respons kosong"}
-            AI_CIRCUIT_BREAKER.record_success(prov)
-            return {
-                "success": True,
-                "model": model_id,
-                "provider": prov,
-                "latency_ms": latency,
-                "response": str(text).strip(),
-            }
-        immediate = isinstance(last_exc, urllib.error.HTTPError) and last_exc.code in (401, 402, 403)
-        AI_CIRCUIT_BREAKER.record_failure(prov, last_err_msg, immediate_open=immediate)
-        return {"success": False, "provider": prov, "model": model_id, "error": f"{prov} error: {last_err_msg}"}
-
-    # Custom tanpa base URL: mode simulasi lokal untuk pengujian offline
-    return {
-        "success": True,
-        "model": model_id or "custom-local",
-        "provider": prov,
-        "latency_ms": 12,
-        "response": f"Simulasi respons inferensi berhasil untuk model '{model_id}' (Provider: {prov}). Analisis kontekstual siap beroperasi.",
-    }
+    return _fleet_ai.invoke_ai_provider(
+        provider, model_name, prompt, api_key=api_key, base_url=base_url,
+        temperature=temperature, max_tokens=max_tokens, system_instruction=system_instruction,
+        circuit_breaker=AI_CIRCUIT_BREAKER,
+    )
 
 
 def _base_url_allowed_for_stored_key(stored_ai, prov, base_url, saved_key_id=None, slot_field=""):
-    """Izinkan stored key dipakai ke host resmi provider atau base_url milik config tersimpan sendiri."""
-    clean_base = str(base_url or "").strip().rstrip("/")
-    if not clean_base:
-        return True
-    if _fleet_sec.provider_host_allows_stored_key(prov, clean_base):
-        return True
-    saved = _find_saved_key((stored_ai or {}).get("saved_api_keys"), saved_key_id)
-    if saved and str(saved.get("base_url") or "").strip().rstrip("/") == clean_base:
-        return True
-    if slot_field == "api_key" and clean_base == str((stored_ai or {}).get("custom_base_url") or "").strip().rstrip("/"):
-        return True
-    if slot_field == "fallback_api_key" and clean_base == str((stored_ai or {}).get("fallback_base_url") or "").strip().rstrip("/"):
-        return True
-    return False
+    return _fleet_ai.base_url_allowed_for_stored_key(
+        stored_ai, prov, base_url, saved_key_id=saved_key_id, slot_field=slot_field
+    )
 
 
 def _fetch_provider_models(provider, api_key=None, base_url=None, saved_key_id=None, slot=None):
-    prov = str(provider or "google").strip().lower()
-    stored_ai = _merge_ai_defaults(_get_system_setting("ai_config", DEFAULT_AI_CONFIG))
-    slot_field = ""
-    if slot == "primary" and stored_ai.get("provider") == prov:
-        slot_field = "api_key"
-    elif slot == "fallback" and stored_ai.get("fallback_provider") == prov:
-        slot_field = "fallback_api_key"
-    saved_entry = _find_saved_key(stored_ai.get("saved_api_keys"), saved_key_id)
-    clean_base = str(base_url or (saved_entry.get("base_url") if saved_entry else "") or "").strip().rstrip("/")
-    using_stored_secret = bool(saved_key_id or slot_field) and not (api_key and "•" not in str(api_key))
-    if clean_base and using_stored_secret and not _base_url_allowed_for_stored_key(
-        stored_ai, prov, clean_base, saved_key_id=saved_key_id, slot_field=slot_field
-    ):
-        return {
-            "success": False,
-            "provider": prov,
-            "error": "Ditolak: stored API key tidak boleh dikirim ke custom base_url di luar host resmi provider",
-        }
-    effective_key = _resolve_ai_key(api_key, saved_key_id, stored_ai, slot_field, prov)
-
-    if prov == "google":
-        if not effective_key:
-            return {"success": False, "provider": prov, "error": "API Key Google Gemini diperlukan untuk memuat daftar model"}
-        url = "https://generativelanguage.googleapis.com/v1beta/models"
-        try:
-            _fleet_sec.validate_outbound_url(url)
-        except ValueError as ve:
-            return {"success": False, "provider": prov, "error": str(ve)}
-        req = urllib.request.Request(
-            url,
-            headers={"Accept": "application/json", "x-goog-api-key": effective_key},
-            method="GET",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            models = []
-            for m in data.get("models", []):
-                methods = m.get("supportedGenerationMethods") or []
-                if "generateContent" not in methods:
-                    continue
-                raw_name = str(m.get("name", ""))
-                mid = raw_name[7:] if raw_name.startswith("models/") else raw_name
-                if not mid:
-                    continue
-                disp = str(m.get("displayName") or mid).strip()
-                models.append(
-                    {
-                        "id": mid,
-                        "label": f"{mid} ({disp})" if disp and disp != mid else mid,
-                        "free": False,
-                        "chat_supported": True,
-                        "context_window": m.get("inputTokenLimit"),
-                    }
-                )
-            models.sort(key=lambda x: x["id"])
-            return {"success": True, "provider": prov, "models": models, "total": len(models), "free_count": 0}
-        except Exception as e:
-            return {"success": False, "provider": prov, "error": f"Gagal memuat model Google: {_format_http_error(e, effective_key)}"}
-
-    if prov == "anthropic":
-        if not effective_key:
-            return {"success": False, "provider": prov, "error": "API Key Anthropic diperlukan untuk memuat daftar model"}
-        base = clean_base or "https://api.anthropic.com/v1"
-        url = f"{base}/models"
-        try:
-            _fleet_sec.validate_outbound_url(url)
-        except ValueError as ve:
-            return {"success": False, "provider": prov, "error": str(ve)}
-        req = urllib.request.Request(
-            url,
-            headers={
-                "Accept": "application/json",
-                "x-api-key": effective_key,
-                "anthropic-version": "2023-06-01",
-            },
-            method="GET",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            models = []
-            for m in data.get("data", []):
-                mid = str(m.get("id", "")).strip()
-                if not mid:
-                    continue
-                disp = str(m.get("display_name") or mid).strip()
-                models.append(
-                    {
-                        "id": mid,
-                        "label": f"{mid} ({disp})" if disp and disp != mid else mid,
-                        "free": False,
-                        "chat_supported": True,
-                    }
-                )
-            models.sort(key=lambda x: x["id"])
-            return {"success": True, "provider": prov, "models": models, "total": len(models), "free_count": 0}
-        except Exception as e:
-            return {"success": False, "provider": prov, "error": f"Gagal memuat model Anthropic: {_format_http_error(e, effective_key)}"}
-
-    if prov in _OPENAI_COMPAT_BASES or (prov == "custom" and clean_base):
-        if prov in ("openai", "experiential") and not effective_key:
-            label = "OpenAI" if prov == "openai" else "Experiential Labs"
-            return {"success": False, "provider": prov, "error": f"API Key {label} diperlukan untuk memuat daftar model"}
-        endpoint_base = clean_base or _OPENAI_COMPAT_BASES.get(prov, "")
-        if endpoint_base.endswith("/chat/completions"):
-            endpoint_base = endpoint_base[: -len("/chat/completions")]
-        url = endpoint_base if endpoint_base.endswith("/models") else f"{endpoint_base}/models"
-        try:
-            _fleet_sec.validate_outbound_url(url)
-        except ValueError as ve:
-            return {"success": False, "provider": prov, "error": str(ve)}
-        headers = {"Accept": "application/json", "User-Agent": "soar-fleet-monitor/1.0"}
-        if effective_key:
-            headers["Authorization"] = f"Bearer {effective_key}"
-        req = urllib.request.Request(url, headers=headers, method="GET")
-        try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            raw_list = data.get("data") if isinstance(data, dict) else data
-            if not isinstance(raw_list, list):
-                raw_list = []
-            models = []
-            for m in raw_list:
-                if not isinstance(m, dict):
-                    continue
-                mid = str(m.get("id") or m.get("name") or "").strip()
-                if not mid:
-                    continue
-                pricing = m.get("pricing") if isinstance(m.get("pricing"), dict) else {}
-                in_nano = pricing.get("input_nano_usd_per_million_tokens")
-                out_nano = pricing.get("output_nano_usd_per_million_tokens")
-                is_free = (
-                    (in_nano == 0 and out_nano == 0)
-                    or ":free" in mid.lower()
-                    or bool(m.get("is_free"))
-                )
-                chat_ok = True
-                if m.get("supports_completions") is False or (
-                    prov == "experiential" and mid.lower() in _NON_CHAT_EXPERIENTIAL_MODELS
-                ):
-                    chat_ok = False
-                ctx = m.get("context_window_tokens") or m.get("context_length")
-                tag = ""
-                if is_free and not chat_ok:
-                    tag = " [Free - Non-Chat]"
-                elif is_free:
-                    tag = " [FREE]"
-                elif not chat_ok:
-                    tag = " [Non-Chat]"
-                models.append(
-                    {
-                        "id": mid,
-                        "label": f"{mid}{tag}",
-                        "free": bool(is_free),
-                        "chat_supported": chat_ok,
-                        "context_window": ctx,
-                    }
-                )
-            models.sort(key=lambda x: (not (x["free"] and x["chat_supported"]), not x["free"], not x["chat_supported"], x["id"]))
-            free_count = sum(1 for x in models if x["free"])
-            return {"success": True, "provider": prov, "models": models, "total": len(models), "free_count": free_count}
-        except Exception as e:
-            return {"success": False, "provider": prov, "error": f"Gagal memuat model {prov}: {_format_http_error(e, effective_key)}"}
-
-    return {"success": False, "provider": prov, "error": "Isi Base URL Endpoint untuk memuat daftar model dari Custom Endpoint"}
+    return _fleet_ai.fetch_provider_models(
+        provider, api_key=api_key, base_url=base_url, saved_key_id=saved_key_id, slot=slot,
+        get_setting_fn=_get_system_setting,
+    )
 
 
 def _test_ai_inference(
@@ -3984,91 +2571,13 @@ def _test_ai_inference(
     target="primary",
     saved_key_id=None,
 ):
-    stored_ai = _merge_ai_defaults(_get_system_setting("ai_config", DEFAULT_AI_CONFIG))
-
-    if target == "fallback":
-        fb = fallback_config if isinstance(fallback_config, dict) else {}
-        fb_prov = fb.get("provider") or stored_ai.get("fallback_provider") or "pollinations"
-        fb_model = fb.get("model") or stored_ai.get("fallback_model") or "deepseek/deepseek-v4-flash"
-        fb_slot = "fallback_api_key" if stored_ai.get("fallback_provider") == fb_prov else ""
-        fb_saved = _find_saved_key(stored_ai.get("saved_api_keys"), fb.get("saved_key_id"))
-        fb_base = fb.get("base_url") if fb.get("base_url") is not None else (fb_saved.get("base_url") if fb_saved else stored_ai.get("fallback_base_url"))
-        if fb_base and not (fb.get("api_key") and "•" not in str(fb.get("api_key"))) and not _base_url_allowed_for_stored_key(
-            stored_ai, fb_prov, fb_base, saved_key_id=fb.get("saved_key_id"), slot_field="fallback_api_key"
-        ):
-            return {"success": False, "provider": fb_prov, "model": fb_model, "error": "Ditolak: stored API key tidak boleh dikirim ke custom base_url asing"}
-        fb_key = _resolve_ai_key(fb.get("api_key"), fb.get("saved_key_id"), stored_ai, fb_slot, fb_prov)
-        return _invoke_ai_provider(
-            fb_prov,
-            fb_model,
-            prompt,
-            api_key=fb_key,
-            base_url=fb_base,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            system_instruction=system_instruction,
-        )
-
-    p_slot = "api_key" if stored_ai.get("provider") == provider else ""
-    p_saved = _find_saved_key(stored_ai.get("saved_api_keys"), saved_key_id)
-    eff_base = base_url if base_url not in (None, "") else (p_saved.get("base_url") if p_saved else stored_ai.get("custom_base_url"))
-    if eff_base and not (api_key and "•" not in str(api_key)) and not _base_url_allowed_for_stored_key(
-        stored_ai, provider, eff_base, saved_key_id=saved_key_id, slot_field="api_key"
-    ):
-        return {"success": False, "provider": provider, "model": model_name, "error": "Ditolak: stored API key tidak boleh dikirim ke custom base_url asing"}
-    eff_key = _resolve_ai_key(api_key, saved_key_id, stored_ai, p_slot, provider)
-
-    if target == "auto" and AI_CIRCUIT_BREAKER.is_open(provider):
-        primary_res = {
-            "success": False,
-            "provider": provider,
-            "model": model_name,
-            "error": "Primary provider sedang dalam cooldown circuit breaker",
-        }
-    else:
-        primary_res = _invoke_ai_provider(
-            provider,
-            model_name,
-            prompt,
-            api_key=eff_key,
-            base_url=eff_base,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            system_instruction=system_instruction,
-        )
-    if primary_res.get("success") or target != "auto":
-        return primary_res
-
-    fb = fallback_config if isinstance(fallback_config, dict) else {}
-    fb_enabled = fb.get("enabled") if "enabled" in fb else stored_ai.get("fallback_enabled", True)
-    if not fb_enabled:
-        return primary_res
-
-    fb_prov = fb.get("provider") or stored_ai.get("fallback_provider") or "pollinations"
-    fb_model = fb.get("model") or stored_ai.get("fallback_model") or "deepseek/deepseek-v4-flash"
-    fb_slot = "fallback_api_key" if stored_ai.get("fallback_provider") == fb_prov else ""
-    fb_key = _resolve_ai_key(fb.get("api_key"), fb.get("saved_key_id"), stored_ai, fb_slot, fb_prov)
-    fb_base = fb.get("base_url") if fb.get("base_url") is not None else stored_ai.get("fallback_base_url")
-    fb_res = _invoke_ai_provider(
-        fb_prov,
-        fb_model,
-        prompt,
-        api_key=fb_key,
-        base_url=fb_base,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        system_instruction=system_instruction,
+    return _fleet_ai.test_ai_inference(
+        provider, model_name, prompt=prompt, api_key=api_key, base_url=base_url,
+        fallback_config=fallback_config, temperature=temperature, max_tokens=max_tokens,
+        system_instruction=system_instruction, target=target, saved_key_id=saved_key_id,
+        get_setting_fn=_get_system_setting, invoke_fn=_invoke_ai_provider,
+        circuit_breaker=AI_CIRCUIT_BREAKER,
     )
-    if fb_res.get("success"):
-        fb_res["used_fallback"] = True
-        fb_res["primary_error"] = primary_res.get("error")
-        return fb_res
-    return {
-        "success": False,
-        "provider": provider,
-        "model": model_name,
-        "error": f"Primary gagal ({primary_res.get('error')}) | Fallback gagal ({fb_res.get('error')})",
-    }
 
 
 def _wazuh_enabled():
@@ -5339,7 +3848,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             qs = parse_qs(parsed.query)
             email = qs.get("email", [""])[0].strip()
-            user = _user_by_email(email)
+            username = qs.get("username", [""])[0].strip()
+            user = _user_by_identity(email=email, username=username)
             self._json(200, {"user": user})
         elif parsed.path == "/api/auth/mfa/status":
             if not _bearer_matches(self.headers, FLEET_COMMAND_TOKEN):

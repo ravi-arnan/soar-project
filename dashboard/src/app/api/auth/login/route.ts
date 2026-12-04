@@ -93,6 +93,7 @@ export async function POST(request: Request): Promise<Response> {
       email: resData.user.email || "",
       name: resData.user.name || resData.user.username,
       totpEnabled: Boolean(resData.user.totp_enabled),
+      tokenVersion: Number(resData.user.token_version ?? 1),
     };
 
     if (resData.mfa_required || resData.user.totp_enabled) {

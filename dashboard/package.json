@@ -25,7 +25,7 @@
     "check": "npm run test:commands && npm run test:placeholder && npm run test:events && npm run test:session && npm run test:session-rate && npm run test:rbac && npm run test:2fa && npm run test:mfa && npm run test:logout && npm run lint && npm run typecheck && npm run build"
   },
   "dependencies": {
-    "next": "16.3.6",
+    "next": "^16.5.0",
     "qrcode-generator": "^2.0.4",
     "react": "19.2.4",
     "react-dom": "19.2.4",
@@ -37,7 +37,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9.39.5",
-    "eslint-config-next": "16.3.0",
+    "eslint-config-next": "^16.5.0",
     "shadcn": "^4.1.0",
     "tailwindcss": "^4",
     "typescript": "^5"

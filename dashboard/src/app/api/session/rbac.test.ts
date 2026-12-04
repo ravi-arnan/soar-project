@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createSign, generateKeyPairSync, type JsonWebKey } from "node:crypto";
 import test from "node:test";
 import {
+  clearAllCachedEmailSessions,
+  clearCachedUserSession,
   createSessionToken,
   isValidSession,
   parseSession,
@@ -9,6 +11,7 @@ import {
   resolveAuthorizedSession,
   verifyCloudflareAccessJwt,
 } from "../../../lib/session.ts";
+import { clientIpFromCf, originAllowed } from "../../../lib/requestGuard.ts";
 import type { SessionUser } from "../../../lib/session.ts";
 
 const secret = "testing-rbac-secret-token-" + "x".repeat(32);
@@ -187,4 +190,112 @@ test("WS6 proxy routes enforce authentication, RBAC viewer restrictions, and CSR
     }),
   );
   assert.equal(analystRotate.status, 403);
+});
+
+test("SA-09: cookie session with tokenVersion revalidates active=1 and token_version against SQLite", async () => {
+  const originalFetch = globalThis.fetch;
+  const prevCommandToken = process.env.FLEET_COMMAND_TOKEN;
+  process.env.FLEET_COMMAND_TOKEN = "cmd-" + "v".repeat(48);
+  clearAllCachedEmailSessions();
+
+  let dbUser: Record<string, unknown> | null = {
+    id: "usr_rv",
+    username: "reval1",
+    role: "analyst",
+    email: "reval1@example.com",
+    name: "Reval User",
+    active: true,
+    totp_enabled: false,
+    token_version: 1,
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/users/lookup?username=reval1")) {
+      return Response.json({ user: dbUser });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const v1Cookie = createSessionToken(secret, {
+      username: "reval1",
+      role: "analyst",
+      email: "reval1@example.com",
+      tokenVersion: 1,
+    });
+    const req = new Request("http://localhost:3000/api/fleet", {
+      headers: { cookie: `soar_session=${v1Cookie}` },
+    });
+
+    const okUser = await resolveAuthorizedSession(req, secret);
+    assert.equal(okUser?.username, "reval1");
+    assert.equal(okUser?.role, "analyst");
+    assert.equal(okUser?.tokenVersion, 1);
+
+    // Role / token_version berubah dan cache diinvalidasi -> cookie v1 ditolak
+    dbUser = { ...dbUser, role: "viewer", token_version: 2 };
+    clearCachedUserSession({ username: "reval1", email: "reval1@example.com" });
+    assert.equal(await resolveAuthorizedSession(req, secret), null);
+
+    // Cookie v2 yang baru diizinkan dengan role terbaru
+    const v2Cookie = createSessionToken(secret, {
+      username: "reval1",
+      role: "viewer",
+      email: "reval1@example.com",
+      tokenVersion: 2,
+    });
+    const reqV2 = new Request("http://localhost:3000/api/fleet", {
+      headers: { cookie: `soar_session=${v2Cookie}` },
+    });
+    const okV2 = await resolveAuthorizedSession(reqV2, secret);
+    assert.equal(okV2?.role, "viewer");
+
+    // Akun dihapus / nonaktif -> ditolak setelah invalidasi
+    dbUser = null;
+    clearAllCachedEmailSessions();
+    assert.equal(await resolveAuthorizedSession(reqV2, secret), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearAllCachedEmailSessions();
+    if (prevCommandToken === undefined) delete process.env.FLEET_COMMAND_TOKEN;
+    else process.env.FLEET_COMMAND_TOKEN = prevCommandToken;
+  }
+});
+
+test("SA-10: originAllowed rejects spoofed X-Forwarded-Host when allowlist configured and clientIpFromCf respects trusted proxy flag", () => {
+  const prevOrigins = process.env.DASHBOARD_ALLOWED_ORIGINS;
+  const prevTrust = process.env.TRUST_PROXY_IP_HEADERS;
+  try {
+    process.env.DASHBOARD_ALLOWED_ORIGINS = "https://soar.raviarnan.dev";
+    const spoofed = new Request("http://127.0.0.1:3000/api/users", {
+      method: "POST",
+      headers: {
+        origin: "https://evil.example",
+        host: "evil.example",
+        "x-forwarded-host": "evil.example",
+      },
+    });
+    assert.equal(originAllowed(spoofed), false);
+
+    const allowed = new Request("http://127.0.0.1:3000/api/users", {
+      method: "POST",
+      headers: { origin: "https://soar.raviarnan.dev" },
+    });
+    assert.equal(originAllowed(allowed), true);
+
+    delete process.env.TRUST_PROXY_IP_HEADERS;
+    const untrustedXff = new Request("http://127.0.0.1:3000/api/auth/login", {
+      headers: { "x-forwarded-for": "203.0.113.9", "x-real-ip": "203.0.113.8" },
+    });
+    assert.equal(clientIpFromCf(untrustedXff), "local-client");
+
+    process.env.TRUST_PROXY_IP_HEADERS = "true";
+    assert.equal(clientIpFromCf(untrustedXff), "203.0.113.8");
+  } finally {
+    if (prevOrigins === undefined) delete process.env.DASHBOARD_ALLOWED_ORIGINS;
+    else process.env.DASHBOARD_ALLOWED_ORIGINS = prevOrigins;
+    if (prevTrust === undefined) delete process.env.TRUST_PROXY_IP_HEADERS;
+    else process.env.TRUST_PROXY_IP_HEADERS = prevTrust;
+  }
 });

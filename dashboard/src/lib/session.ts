@@ -14,6 +14,7 @@ export interface SessionUser {
   email?: string;
   name?: string;
   totpEnabled?: boolean;
+  tokenVersion?: number;
 }
 
 export interface SessionResolution {
@@ -211,11 +212,15 @@ export function clearCookieHeader(cookieName: string, secure: boolean): string {
 }
 
 const MAX_SESSION_CACHE_ENTRIES = 2000;
+const COOKIE_REVALIDATION_TTL_MS = 30_000;
 const emailRoleCache = new Map<string, { user: SessionUser; expires: number }>();
 const emailCacheEpochs = new Map<string, number>();
 let globalEmailCacheEpoch = 0;
 const cfJwtCache = new Map<string, { email: string; expires: number }>();
 const lastTouchCache = new Map<string, number>();
+const cookieValidationCache = new Map<string, { valid: boolean; expires: number; user?: SessionUser }>();
+const cookieValidationEpochs = new Map<string, number>();
+let globalCookieEpoch = 0;
 
 function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T): void {
   if (cache.size >= MAX_SESSION_CACHE_ENTRIES && !cache.has(key)) {
@@ -225,7 +230,17 @@ function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T): void 
   cache.set(key, value);
 }
 
-/** Hapus cache role email Cloudflare Access (atau seluruh cache saat user diubah/dihapus). */
+function invalidateCookieCacheForUsername(username?: string | null): void {
+  const cleanUser = username?.trim().toLowerCase();
+  if (!cleanUser) return;
+  cookieValidationEpochs.set(cleanUser, (cookieValidationEpochs.get(cleanUser) ?? 0) + 1);
+  const prefix = `${cleanUser}:`;
+  for (const key of cookieValidationCache.keys()) {
+    if (key.startsWith(prefix)) cookieValidationCache.delete(key);
+  }
+}
+
+/** Hapus cache role email Cloudflare Access & revalidasi cookie lokal. */
 export function clearCachedEmailSession(email?: string | null): void {
   const normalized = email?.trim().toLowerCase();
   if (normalized) {
@@ -234,17 +249,36 @@ export function clearCachedEmailSession(email?: string | null): void {
     for (const [jwtKey, entry] of cfJwtCache.entries()) {
       if (entry.email === normalized) cfJwtCache.delete(jwtKey);
     }
+    for (const [cookieKey, entry] of cookieValidationCache.entries()) {
+      if ((entry.user?.email ?? "").toLowerCase() === normalized) {
+        cookieValidationCache.delete(cookieKey);
+      }
+    }
     return;
   }
-  globalEmailCacheEpoch += 1;
-  emailRoleCache.clear();
-  cfJwtCache.clear();
+  clearAllCachedEmailSessions();
+}
+
+export function clearCachedUserSession(identity?: {
+  email?: string | null;
+  username?: string | null;
+}): void {
+  const hasEmail = Boolean(identity?.email?.trim());
+  const hasUsername = Boolean(identity?.username?.trim());
+  if (!hasEmail && !hasUsername) {
+    clearAllCachedEmailSessions();
+    return;
+  }
+  if (hasEmail) clearCachedEmailSession(identity?.email);
+  if (hasUsername) invalidateCookieCacheForUsername(identity?.username);
 }
 
 export function clearAllCachedEmailSessions(): void {
   globalEmailCacheEpoch += 1;
+  globalCookieEpoch += 1;
   emailRoleCache.clear();
   cfJwtCache.clear();
+  cookieValidationCache.clear();
 }
 
 // --- Cloudflare Access JWT (RS256) JWKS Verification ---
@@ -513,9 +547,96 @@ export async function resolveSessionState(
   if (!cookieValue) return { user: null, mfaPending: false, authSource: null };
   const parsed = parseSession(cookieValue, secret, now);
   if (parsed.valid && parsed.user) {
-    return { user: parsed.user, mfaPending: false, authSource: "cookie" };
+    const revalidated = await revalidateCookieSessionUser(parsed.user, now);
+    if (!revalidated) {
+      return { user: null, mfaPending: false, authSource: null };
+    }
+    return { user: revalidated, mfaPending: false, authSource: "cookie" };
   }
   return { user: null, mfaPending: false, authSource: null };
+}
+
+async function revalidateCookieSessionUser(user: SessionUser, now: number): Promise<SessionUser | null> {
+  if (user.username === "master_admin") return user;
+  const shouldRevalidate =
+    user.tokenVersion !== undefined || process.env.NODE_ENV === "production";
+  if (!shouldRevalidate) return user;
+
+  const commandToken = process.env.FLEET_COMMAND_TOKEN ?? "";
+  if (!commandToken) return null;
+
+  const cleanUser = user.username.trim().toLowerCase();
+  const cacheKey = `${cleanUser}:${user.tokenVersion ?? 0}`;
+  const cached = cookieValidationCache.get(cacheKey);
+  if (cached && cached.expires > now) {
+    return cached.valid ? (cached.user ?? user) : null;
+  }
+
+  const startGlobalEpoch = globalCookieEpoch;
+  const startUserEpoch = cookieValidationEpochs.get(cleanUser) ?? 0;
+
+  try {
+    const lookupUrl = `${fleetBaseUrl()}/api/users/lookup?username=${encodeURIComponent(cleanUser)}`;
+    const res = await fetch(lookupUrl, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${commandToken}`,
+      },
+      cache: "no-store",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as {
+      user?: {
+        username?: string;
+        role?: UserRole;
+        email?: string;
+        name?: string;
+        active?: boolean;
+        totp_enabled?: boolean;
+        token_version?: number;
+      } | null;
+    };
+
+    const dbUser = data?.user;
+    const dbVer = Number(dbUser?.token_version ?? 1);
+    const valid = Boolean(
+      dbUser &&
+        dbUser.active !== false &&
+        dbUser.role &&
+        ["admin", "analyst", "viewer"].includes(dbUser.role) &&
+        (user.tokenVersion === undefined || user.tokenVersion === dbVer),
+    );
+
+    const freshUser: SessionUser | undefined =
+      valid && dbUser
+        ? {
+            username: dbUser.username || user.username,
+            role: dbUser.role as UserRole,
+            email: dbUser.email || user.email || "",
+            name: dbUser.name || user.name || user.username,
+            totpEnabled: Boolean(dbUser.totp_enabled),
+            tokenVersion: dbVer,
+          }
+        : undefined;
+
+    if (
+      startGlobalEpoch === globalCookieEpoch &&
+      startUserEpoch === (cookieValidationEpochs.get(cleanUser) ?? 0)
+    ) {
+      setBoundedCache(cookieValidationCache, cacheKey, {
+        valid,
+        expires: now + COOKIE_REVALIDATION_TTL_MS,
+        user: freshUser,
+      });
+    }
+
+    return valid && freshUser ? freshUser : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function resolveAuthorizedSession(

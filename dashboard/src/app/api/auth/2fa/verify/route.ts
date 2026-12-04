@@ -63,6 +63,7 @@ export async function POST(request: Request): Promise<Response> {
     role: "admin",
     email: adminEmail,
     name: session.name || "SOAR Administrator",
+    tokenVersion: session.tokenVersion ?? 1,
   });
   const secure = isHttpsRequest(request);
 

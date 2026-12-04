@@ -1,5 +1,9 @@
 import { fleetBaseUrl, originAllowed, readBoundedJson } from "../../../lib/requestGuard.ts";
-import { clearAllCachedEmailSessions, clearCachedEmailSession, resolveAuthorizedSession } from "../../../lib/session.ts";
+import {
+  clearAllCachedEmailSessions,
+  clearCachedUserSession,
+  resolveAuthorizedSession,
+} from "../../../lib/session.ts";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 16 * 1024;
@@ -63,14 +67,24 @@ export async function POST(request: Request): Promise<Response> {
       const payloadObj = parsed.data as Record<string, unknown>;
       const action = typeof payloadObj.action === "string" ? payloadObj.action : "";
       if (action === "update" || action === "delete" || action === "reset_mfa") {
+        const resUser = (resData as { user?: { email?: unknown; username?: unknown } })?.user;
         const targetEmail =
-          typeof (resData as { user?: { email?: unknown } })?.user?.email === "string"
-            ? (resData as { user?: { email?: string } }).user?.email
+          typeof resUser?.email === "string"
+            ? resUser.email
             : typeof payloadObj.email === "string"
               ? payloadObj.email
               : "";
-        if (targetEmail) clearCachedEmailSession(targetEmail);
-        else clearAllCachedEmailSessions();
+        const targetUsername =
+          typeof resUser?.username === "string"
+            ? resUser.username
+            : typeof payloadObj.username === "string"
+              ? payloadObj.username
+              : "";
+        if (targetEmail || targetUsername) {
+          clearCachedUserSession({ email: targetEmail, username: targetUsername });
+        } else {
+          clearAllCachedEmailSessions();
+        }
       }
     }
     return Response.json(resData, { status: upstream.status });

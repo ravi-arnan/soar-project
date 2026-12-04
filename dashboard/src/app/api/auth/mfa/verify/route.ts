@@ -121,6 +121,7 @@ export async function POST(request: Request): Promise<Response> {
       email: resData.user?.email || targetUser.email || "",
       name: resData.user?.name || targetUser.name || targetUser.username,
       totpEnabled: true,
+      tokenVersion: Number(resData.user?.token_version ?? targetUser.tokenVersion ?? 1),
     };
 
     if (verifiedUser.email) {

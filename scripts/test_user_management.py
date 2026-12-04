@@ -183,6 +183,34 @@ class TestUserManagement(unittest.TestCase):
             self.assertIn({"ip": {"ip": "10.0.0.0/8"}}, include_rules)
             self.assertNotIn({"email": {"email": "stale@old.com"}}, include_rules)
 
+    def test_11_token_version_bumps_on_security_changes_and_username_lookup(self):
+        created = fm._user_create(
+            username="session_user",
+            password="SessionPass123!",
+            role="viewer",
+            email="session@example.com",
+            name="Session User",
+        )
+        self.assertEqual(created["token_version"], 1)
+        by_user = fm._user_by_identity(username="session_user")
+        self.assertIsNotNone(by_user)
+        self.assertEqual(by_user["token_version"], 1)
+
+        # Mengubah nama saja tidak membatalkan sesi aktif
+        updated_name = fm._user_update(created["id"], {"name": "Session User Updated"})
+        self.assertEqual(updated_name["token_version"], 1)
+
+        # Mengubah role, password, atau active menaikkan token_version
+        updated_role = fm._user_update(created["id"], {"role": "analyst"})
+        self.assertEqual(updated_role["token_version"], 2)
+
+        updated_pwd = fm._user_update(created["id"], {"password": "NewSessionPass456!"})
+        self.assertEqual(updated_pwd["token_version"], 3)
+
+        deactivated = fm._user_update(created["id"], {"active": False})
+        self.assertEqual(deactivated["token_version"], 4)
+        self.assertIsNone(fm._user_by_identity(username="session_user"))
+
 
 if __name__ == "__main__":
     unittest.main()

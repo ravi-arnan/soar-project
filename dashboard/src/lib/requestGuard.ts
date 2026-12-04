@@ -14,13 +14,16 @@ export function originAllowed(request: Request): boolean {
     .split(",")
     .map((value) => value.trim())
     .filter(Boolean);
-  if (configured.includes(origin)) return true;
-  // Izinkan same-origin secara eksplisit bila host cocok dengan origin
-  const host = (request.headers.get("x-forwarded-host") || request.headers.get("host") || "").split(",")[0]?.trim();
-  if (!host) return false;
+  if (configured.length > 0) {
+    return configured.includes(origin);
+  }
+  // Fail-closed di produksi bila DASHBOARD_ALLOWED_ORIGINS belum diset;
+  // di dev non-produksi, izinkan hanya same-origin lokal tanpa fallback X-Forwarded-Host.
+  if (process.env.NODE_ENV === "production") return false;
   try {
-    const parsed = new URL(origin);
-    return parsed.host === host;
+    const parsedOrigin = new URL(origin);
+    const parsedReq = new URL(request.url);
+    return parsedOrigin.origin === parsedReq.origin;
   } catch {
     return false;
   }
@@ -40,6 +43,16 @@ export function isHttpsRequest(request: Request): boolean {
 export function clientIpFromCf(request: Request): string {
   const cf = request.headers.get("cf-connecting-ip")?.trim();
   if (cf && /^[0-9a-fA-F:.]{3,64}$/.test(cf)) return cf;
+  if (process.env.TRUST_PROXY_IP_HEADERS === "true") {
+    const realIp = request.headers.get("x-real-ip")?.trim();
+    if (realIp && /^[0-9a-fA-F:.]{3,64}$/.test(realIp)) return realIp;
+    const xff = request.headers.get("x-forwarded-for");
+    if (xff) {
+      const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
+      const rightmost = parts[parts.length - 1];
+      if (rightmost && /^[0-9a-fA-F:.]{3,64}$/.test(rightmost)) return rightmost;
+    }
+  }
   return "local-client";
 }
 
