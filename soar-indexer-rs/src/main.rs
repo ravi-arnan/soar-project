@@ -25,7 +25,10 @@ mod auth;
 mod store;
 
 use auth::{basic_auth_middleware, is_loopback_bind, AuthConfig};
-use store::{validate_retention_days, AlertStore, BulkActionKind, BulkOp, IngestDoc, WriteResultKind};
+use store::{
+    validate_retention_days, AlertStore, BulkActionKind, BulkOp, IngestDoc, QueryTimeoutError,
+    WriteResultKind,
+};
 
 #[derive(Parser, Debug, Clone)]
 #[command(
@@ -56,6 +59,10 @@ struct Args {
     /// Retensi data historis (hari, 0 = tanpa prune otomatis).
     #[arg(long, env = "SOAR_INDEXER_RETENTION_DAYS", default_value = "90")]
     retention_days: u64,
+
+    /// Batas waktu eksekusi per query SQLite (milidetik, 0 = tanpa batas).
+    #[arg(long, env = "SOAR_INDEXER_QUERY_TIMEOUT_MS", default_value = "15000")]
+    query_timeout_ms: u64,
 }
 
 #[derive(Clone)]
@@ -126,20 +133,14 @@ pub fn build_router(store: AlertStore, auth_cfg: AuthConfig, retention_days: u64
 }
 
 async fn healthz(State(st): State<AppState>) -> impl IntoResponse {
-    let res = tokio::task::spawn_blocking(move || st.store.count_docs()).await;
-    match res {
-        Ok(Ok(count)) => (
+    match st.store.count_docs() {
+        Ok(count) => (
             StatusCode::OK,
             Json(json!({
                 "status": "ok",
                 "engine": "soar-indexer-rs",
                 "docs": count,
             })),
-        )
-            .into_response(),
-        Ok(Err(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "status": "error", "error": e.to_string() })),
         )
             .into_response(),
         Err(e) => (
@@ -277,14 +278,27 @@ async fn execute_search(st: AppState, index_pat: Option<String>, body: Value) ->
             })),
         )
             .into_response(),
-        Ok(Err(e)) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": { "type": "query_shard_exception", "reason": e.to_string() },
-                "status": 400
-            })),
-        )
-            .into_response(),
+        Ok(Err(e)) => {
+            if e.downcast_ref::<QueryTimeoutError>().is_some() {
+                return (
+                    StatusCode::GATEWAY_TIMEOUT,
+                    Json(json!({
+                        "timed_out": true,
+                        "error": { "type": "search_timeout_exception", "reason": e.to_string() },
+                        "status": 504
+                    })),
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": { "type": "query_shard_exception", "reason": e.to_string() },
+                    "status": 400
+                })),
+            )
+                .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string(), "status": 500 })),
@@ -528,11 +542,20 @@ async fn get_mitre_hits(State(st): State<AppState>, Query(q): Query<MitreQuery>)
 
     match res {
         Ok(Ok(val)) => (StatusCode::OK, Json(val)).into_response(),
-        Ok(Err(e)) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Ok(Err(e)) => {
+            if e.downcast_ref::<QueryTimeoutError>().is_some() {
+                return (
+                    StatusCode::GATEWAY_TIMEOUT,
+                    Json(json!({ "timed_out": true, "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -588,7 +611,8 @@ async fn main() -> Result<()> {
         );
     }
 
-    let store = AlertStore::open(&args.db)?;
+    let store = AlertStore::open(&args.db)?
+        .with_query_timeout(Duration::from_millis(args.query_timeout_ms));
     if args.retention_days > 0 {
         let prune_store = store.clone();
         let days = args.retention_days;

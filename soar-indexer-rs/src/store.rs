@@ -6,12 +6,70 @@ use rusqlite::{params, types::Value as SqlValue, Connection, OpenFlags};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
 
-/// Wrapper thread-safe di atas koneksi SQLite WAL.
+pub const DEFAULT_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const ROWID_FASTPATH_CAP: usize = 2_000;
+
+/// Error khusus saat eksekusi query SQLite melewati batas waktu (`progress_handler`).
+#[derive(Debug)]
+pub struct QueryTimeoutError;
+
+impl std::fmt::Display for QueryTimeoutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "query indexer melebihi batas waktu eksekusi")
+    }
+}
+
+impl std::error::Error for QueryTimeoutError {}
+
+struct ProgressDeadlineGuard<'a> {
+    conn: &'a Connection,
+    active: bool,
+}
+
+impl<'a> ProgressDeadlineGuard<'a> {
+    fn new(conn: &'a Connection, timeout: std::time::Duration) -> Self {
+        if timeout.is_zero() {
+            return Self { conn, active: false };
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        conn.progress_handler(
+            10_000,
+            Some(move || std::time::Instant::now() >= deadline),
+        );
+        Self { conn, active: true }
+    }
+}
+
+impl Drop for ProgressDeadlineGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.conn.progress_handler(0, None::<fn() -> bool>);
+        }
+    }
+}
+
+fn reclassify_interrupt(err: anyhow::Error) -> anyhow::Error {
+    if let Some(rusqlite::Error::SqliteFailure(ffi_err, _)) = err.downcast_ref::<rusqlite::Error>()
+    {
+        if ffi_err.code == rusqlite::ErrorCode::OperationInterrupted {
+            return anyhow::Error::new(QueryTimeoutError);
+        }
+    }
+    err
+}
+
+/// Wrapper thread-safe di atas koneksi SQLite WAL (1 writer + 1 reader untuk DB file).
 #[derive(Clone)]
 pub struct AlertStore {
     conn: Arc<Mutex<Connection>>,
+    read_conn: Arc<Mutex<Connection>>,
+    doc_count: Arc<AtomicU64>,
+    query_timeout: std::time::Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -95,17 +153,43 @@ impl AlertStore {
         )
         .with_context(|| format!("gagal membuka SQLite {}", path_ref.display()))?;
         init_schema(&conn)?;
+        let initial_count: i64 = conn.query_row("SELECT COUNT(*) FROM alerts", [], |r| r.get(0))?;
+        let read_conn = Connection::open_with_flags(
+            path_ref,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .with_context(|| format!("gagal membuka koneksi baca SQLite {}", path_ref.display()))?;
+        read_conn.execute_batch(
+            "
+            PRAGMA query_only = ON;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -32000;
+            PRAGMA busy_timeout = 10000;
+            ",
+        )?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            read_conn: Arc::new(Mutex::new(read_conn)),
+            doc_count: Arc::new(AtomicU64::new(initial_count.max(0) as u64)),
+            query_timeout: DEFAULT_QUERY_TIMEOUT,
         })
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         init_schema(&conn)?;
+        let shared = Arc::new(Mutex::new(conn));
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn: Arc::clone(&shared),
+            read_conn: shared,
+            doc_count: Arc::new(AtomicU64::new(0)),
+            query_timeout: DEFAULT_QUERY_TIMEOUT,
         })
+    }
+
+    pub fn with_query_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.query_timeout = timeout;
+        self
     }
 
     pub fn index_doc(&self, doc: IngestDoc) -> Result<(WriteResultKind, String)> {
@@ -113,6 +197,9 @@ impl AlertStore {
         let doc_id = norm.doc_id.clone();
         let conn = self.conn.lock().unwrap();
         let kind = upsert_normalized(&conn, &norm)?;
+        if kind == WriteResultKind::Created {
+            self.doc_count.fetch_add(1, Ordering::Relaxed);
+        }
         Ok((kind, doc_id))
     }
 
@@ -123,6 +210,7 @@ impl AlertStore {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let mut results = Vec::with_capacity(ops.len());
+        let mut created_count = 0u64;
         for op in ops {
             let index_name = op.doc.index_name.clone();
             let norm = normalize_doc(op.doc);
@@ -136,12 +224,20 @@ impl AlertStore {
                     op.action,
                     Err((409, format!("document [{}/{}] sudah ada", index_name, doc_id))),
                 )),
-                Ok(kind) => results.push((op.action, Ok((kind, index_name, doc_id)))),
+                Ok(kind) => {
+                    if kind == WriteResultKind::Created {
+                        created_count += 1;
+                    }
+                    results.push((op.action, Ok((kind, index_name, doc_id))));
+                }
                 Err(e) if tx.is_autocommit() => return Err(e),
                 Err(e) => results.push((op.action, Err((400, e.to_string())))),
             }
         }
         tx.commit()?;
+        if created_count > 0 {
+            self.doc_count.fetch_add(created_count, Ordering::Relaxed);
+        }
         Ok(results)
     }
 
@@ -159,11 +255,27 @@ impl AlertStore {
         let cutoff_ms = cutoff.timestamp_millis();
         let conn = self.conn.lock().unwrap();
         let deleted = conn.execute("DELETE FROM alerts WHERE ts_epoch_ms < ?1", [cutoff_ms])?;
+        if deleted > 0 {
+            let sub = deleted as u64;
+            let mut cur = self.doc_count.load(Ordering::Relaxed);
+            while let Err(next) = self.doc_count.compare_exchange_weak(
+                cur,
+                cur.saturating_sub(sub),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                cur = next;
+            }
+        }
         Ok(deleted)
     }
 
     pub fn count_docs(&self) -> Result<u64> {
-        let conn = self.conn.lock().unwrap();
+        Ok(self.doc_count.load(Ordering::Relaxed))
+    }
+
+    pub fn exact_count_docs(&self) -> Result<u64> {
+        let conn = self.read_conn.lock().unwrap();
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM alerts", [], |r| r.get(0))?;
         Ok(count.max(0) as u64)
     }
@@ -201,8 +313,13 @@ impl AlertStore {
             }
         }
 
+        let mut has_text_filter = false;
         if let Some(query_val) = body.get("query") {
             let cond = compile_query(query_val, &mut params, now)?;
+            has_text_filter = cond.contains("INSTR(")
+                || cond.contains(" LIKE ")
+                || cond.contains(" GLOB ")
+                || cond.contains("alerts_fts");
             sql_parts.push(cond);
         }
 
@@ -212,58 +329,169 @@ impl AlertStore {
             sql_parts.join(" AND ")
         };
 
-        let conn = self.conn.lock().unwrap();
+        let aggs_obj = body
+            .get("aggs")
+            .or_else(|| body.get("aggregations"))
+            .and_then(|v| v.as_object());
 
-        let count_sql = format!("SELECT COUNT(*) FROM alerts WHERE {}", where_clause);
-        let total_hits: i64 = conn.query_row(&count_sql, rusqlite::params_from_iter(params.iter()), |r| r.get(0))?;
+        let conn = self.read_conn.lock().unwrap();
+        let _guard = ProgressDeadlineGuard::new(&conn, self.query_timeout);
 
-        let mut hits = Vec::new();
-        if size > 0 {
-            let hits_sql = format!(
-                "SELECT index_name, doc_id, source_json FROM alerts WHERE {} ORDER BY ts_epoch_ms {} LIMIT ?{} OFFSET ?{}",
-                where_clause,
-                order_dir,
-                params.len() + 1,
-                params.len() + 2
-            );
-            let mut hit_params = params.clone();
-            hit_params.push(SqlValue::Integer(size as i64));
-            hit_params.push(SqlValue::Integer(from as i64));
-
-            let mut stmt = conn.prepare(&hits_sql)?;
-            let rows = stmt.query_map(rusqlite::params_from_iter(hit_params.iter()), |row| {
-                let idx_name: String = row.get(0)?;
-                let doc_id: String = row.get(1)?;
-                let src_raw: String = row.get(2)?;
-                Ok((idx_name, doc_id, src_raw))
-            })?;
-
-            for row in rows {
-                let (idx_name, doc_id, src_raw) = row?;
-                let mut src: Value = serde_json::from_str(&src_raw).unwrap_or_else(|_| json!({}));
-                if let Some(fields) = &source_filter {
-                    src = project_source(&src, fields);
+        let run = || -> Result<SearchOutcome> {
+            // Untuk filter teks (`wildcard` / `query_string`), ambil daftar `rowid` dalam 1 scan
+            // covering index supaya `COUNT(*)`, `hits`, dan `aggs` tidak mengulang full-scan.
+            if has_text_filter && (size > 0 || aggs_obj.is_some()) {
+                let pre_sql = format!(
+                    "SELECT rowid FROM alerts WHERE {} ORDER BY ts_epoch_ms {} LIMIT {}",
+                    where_clause,
+                    order_dir,
+                    ROWID_FASTPATH_CAP + 1
+                );
+                let mut pre_stmt = conn.prepare(&pre_sql)?;
+                let mut matched_rowids: Vec<i64> = Vec::new();
+                let pre_rows = pre_stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
+                    r.get::<_, i64>(0)
+                })?;
+                for row in pre_rows {
+                    matched_rowids.push(row?);
                 }
-                hits.push(json!({
-                    "_index": idx_name,
-                    "_id": doc_id,
-                    "_source": src,
-                }));
-            }
-        }
 
-        let aggregations = if let Some(aggs_obj) = body.get("aggs").or_else(|| body.get("aggregations")).and_then(|v| v.as_object()) {
-            compute_aggregations(&conn, &where_clause, &params, aggs_obj, now)?
-        } else {
-            Map::new()
+                if matched_rowids.len() <= ROWID_FASTPATH_CAP {
+                    let total_hits = matched_rowids.len() as u64;
+                    let mut hits = Vec::new();
+                    if size > 0 && !matched_rowids.is_empty() {
+                        let start = from.min(matched_rowids.len());
+                        let end = from.saturating_add(size).min(matched_rowids.len());
+                        let page_rowids = &matched_rowids[start..end];
+                        if !page_rowids.is_empty() {
+                            let placeholders = (1..=page_rowids.len())
+                                .map(|i| format!("?{}", i))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let fetch_sql = format!(
+                                "SELECT rowid, index_name, doc_id, source_json FROM alerts WHERE rowid IN ({})",
+                                placeholders
+                            );
+                            let fetch_params: Vec<SqlValue> =
+                                page_rowids.iter().copied().map(SqlValue::Integer).collect();
+                            let mut fetch_stmt = conn.prepare(&fetch_sql)?;
+                            let rows = fetch_stmt.query_map(
+                                rusqlite::params_from_iter(fetch_params.iter()),
+                                |row| {
+                                    Ok((
+                                        row.get::<_, i64>(0)?,
+                                        row.get::<_, String>(1)?,
+                                        row.get::<_, String>(2)?,
+                                        row.get::<_, String>(3)?,
+                                    ))
+                                },
+                            )?;
+                            let mut by_rowid: HashMap<i64, (String, String, String)> =
+                                HashMap::with_capacity(page_rowids.len());
+                            for row in rows {
+                                let (rid, idx_name, doc_id, src_raw) = row?;
+                                by_rowid.insert(rid, (idx_name, doc_id, src_raw));
+                            }
+                            for rid in page_rowids {
+                                if let Some((idx_name, doc_id, src_raw)) = by_rowid.remove(rid) {
+                                    let mut src: Value = serde_json::from_str(&src_raw)
+                                        .unwrap_or_else(|_| json!({}));
+                                    if let Some(fields) = &source_filter {
+                                        src = project_source(&src, fields);
+                                    }
+                                    hits.push(json!({
+                                        "_index": idx_name,
+                                        "_id": doc_id,
+                                        "_source": src,
+                                    }));
+                                }
+                            }
+                        }
+                    }
+
+                    let aggregations = if let Some(aggs) = aggs_obj {
+                        if matched_rowids.is_empty() {
+                            compute_aggregations(&conn, "1 = 0", &[], aggs, now)?
+                        } else {
+                            let placeholders = (1..=matched_rowids.len())
+                                .map(|i| format!("?{}", i))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let agg_where = format!("rowid IN ({})", placeholders);
+                            let agg_params: Vec<SqlValue> =
+                                matched_rowids.iter().copied().map(SqlValue::Integer).collect();
+                            compute_aggregations(&conn, &agg_where, &agg_params, aggs, now)?
+                        }
+                    } else {
+                        Map::new()
+                    };
+
+                    return Ok(SearchOutcome {
+                        took_ms: started.elapsed().as_millis() as u64,
+                        total_hits,
+                        hits,
+                        aggregations,
+                    });
+                }
+            }
+
+            let count_sql = format!("SELECT COUNT(*) FROM alerts WHERE {}", where_clause);
+            let total_hits: i64 =
+                conn.query_row(&count_sql, rusqlite::params_from_iter(params.iter()), |r| {
+                    r.get(0)
+                })?;
+
+            let mut hits = Vec::new();
+            if size > 0 {
+                let hits_sql = format!(
+                    "SELECT index_name, doc_id, source_json FROM alerts WHERE {} ORDER BY ts_epoch_ms {} LIMIT ?{} OFFSET ?{}",
+                    where_clause,
+                    order_dir,
+                    params.len() + 1,
+                    params.len() + 2
+                );
+                let mut hit_params = params.clone();
+                hit_params.push(SqlValue::Integer(size as i64));
+                hit_params.push(SqlValue::Integer(from as i64));
+
+                let mut stmt = conn.prepare(&hits_sql)?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(hit_params.iter()), |row| {
+                    let idx_name: String = row.get(0)?;
+                    let doc_id: String = row.get(1)?;
+                    let src_raw: String = row.get(2)?;
+                    Ok((idx_name, doc_id, src_raw))
+                })?;
+
+                for row in rows {
+                    let (idx_name, doc_id, src_raw) = row?;
+                    let mut src: Value =
+                        serde_json::from_str(&src_raw).unwrap_or_else(|_| json!({}));
+                    if let Some(fields) = &source_filter {
+                        src = project_source(&src, fields);
+                    }
+                    hits.push(json!({
+                        "_index": idx_name,
+                        "_id": doc_id,
+                        "_source": src,
+                    }));
+                }
+            }
+
+            let aggregations = if let Some(aggs) = aggs_obj {
+                compute_aggregations(&conn, &where_clause, &params, aggs, now)?
+            } else {
+                Map::new()
+            };
+
+            Ok(SearchOutcome {
+                took_ms: started.elapsed().as_millis() as u64,
+                total_hits: total_hits.max(0) as u64,
+                hits,
+                aggregations,
+            })
         };
 
-        Ok(SearchOutcome {
-            took_ms: started.elapsed().as_millis() as u64,
-            total_hits: total_hits.max(0) as u64,
-            hits,
-            aggregations,
-        })
+        run().map_err(reclassify_interrupt)
     }
 
     /// Ringkasan MITRE ATT&CK hits langsung untuk view MITRE / SOAR.
@@ -295,79 +523,83 @@ impl AlertStore {
             format!("mitre_ids_json != '[]' AND {}", clauses.join(" AND "))
         };
 
-        let conn = self.conn.lock().unwrap();
-        let sql = format!(
-            "SELECT mitre_ids_json, rule_id, rule_level, rule_desc, ts_iso, agent_id, agent_name FROM alerts WHERE {} ORDER BY ts_epoch_ms DESC",
-            where_sql
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-            ))
-        })?;
+        let conn = self.read_conn.lock().unwrap();
+        let _guard = ProgressDeadlineGuard::new(&conn, self.query_timeout);
+        let run = || -> Result<Value> {
+            let sql = format!(
+                "SELECT mitre_ids_json, rule_id, rule_level, rule_desc, ts_iso, agent_id, agent_name FROM alerts WHERE {} ORDER BY ts_epoch_ms DESC",
+                where_sql
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })?;
 
-        let mut counts: HashMap<String, u64> = HashMap::new();
-        let mut max_level: HashMap<String, i64> = HashMap::new();
-        let mut last_seen: HashMap<String, String> = HashMap::new();
-        let mut sample_rules: HashMap<String, HashSet<String>> = HashMap::new();
-        let mut total_events_with_mitre = 0u64;
+            let mut counts: HashMap<String, u64> = HashMap::new();
+            let mut max_level: HashMap<String, i64> = HashMap::new();
+            let mut last_seen: HashMap<String, String> = HashMap::new();
+            let mut sample_rules: HashMap<String, HashSet<String>> = HashMap::new();
+            let mut total_events_with_mitre = 0u64;
 
-        for row in rows {
-            let (mjson, rid, rlvl, _rdesc, ts_iso, _aid, _aname) = row?;
-            let ids: Vec<String> = serde_json::from_str(&mjson).unwrap_or_default();
-            if ids.is_empty() {
-                continue;
-            }
-            total_events_with_mitre += 1;
-            for tid in ids {
-                *counts.entry(tid.clone()).or_insert(0) += 1;
-                max_level
-                    .entry(tid.clone())
-                    .and_modify(|cur| *cur = (*cur).max(rlvl))
-                    .or_insert(rlvl);
-                last_seen.entry(tid.clone()).or_insert_with(|| ts_iso.clone());
-                if !rid.is_empty() {
-                    sample_rules.entry(tid).or_default().insert(rid.clone());
+            for row in rows {
+                let (mjson, rid, rlvl, _rdesc, ts_iso, _aid, _aname) = row?;
+                let ids: Vec<String> = serde_json::from_str(&mjson).unwrap_or_default();
+                if ids.is_empty() {
+                    continue;
+                }
+                total_events_with_mitre += 1;
+                for tid in ids {
+                    *counts.entry(tid.clone()).or_insert(0) += 1;
+                    max_level
+                        .entry(tid.clone())
+                        .and_modify(|cur| *cur = (*cur).max(rlvl))
+                        .or_insert(rlvl);
+                    last_seen.entry(tid.clone()).or_insert_with(|| ts_iso.clone());
+                    if !rid.is_empty() {
+                        sample_rules.entry(tid).or_default().insert(rid.clone());
+                    }
                 }
             }
-        }
 
-        let mut techniques: Vec<Value> = counts
-            .into_iter()
-            .map(|(tid, count)| {
-                let mut rules: Vec<String> = sample_rules
-                    .remove(&tid)
-                    .map(|s| s.into_iter().collect())
-                    .unwrap_or_default();
-                rules.sort();
-                json!({
-                    "technique_id": tid,
-                    "count": count,
-                    "max_level": max_level.get(&tid).copied().unwrap_or(0),
-                    "last_seen": last_seen.get(&tid).cloned().unwrap_or_default(),
-                    "rule_ids": rules,
+            let mut techniques: Vec<Value> = counts
+                .into_iter()
+                .map(|(tid, count)| {
+                    let mut rules: Vec<String> = sample_rules
+                        .remove(&tid)
+                        .map(|s| s.into_iter().collect())
+                        .unwrap_or_default();
+                    rules.sort();
+                    json!({
+                        "technique_id": tid,
+                        "count": count,
+                        "max_level": max_level.get(&tid).copied().unwrap_or(0),
+                        "last_seen": last_seen.get(&tid).cloned().unwrap_or_default(),
+                        "rule_ids": rules,
+                    })
                 })
-            })
-            .collect();
+                .collect();
 
-        techniques.sort_by(|a, b| {
-            let ca = a["count"].as_u64().unwrap_or(0);
-            let cb = b["count"].as_u64().unwrap_or(0);
-            cb.cmp(&ca).then_with(|| a["technique_id"].as_str().cmp(&b["technique_id"].as_str()))
-        });
-        techniques.truncate(limit.clamp(1, 200));
+            techniques.sort_by(|a, b| {
+                let ca = a["count"].as_u64().unwrap_or(0);
+                let cb = b["count"].as_u64().unwrap_or(0);
+                cb.cmp(&ca).then_with(|| a["technique_id"].as_str().cmp(&b["technique_id"].as_str()))
+            });
+            techniques.truncate(limit.clamp(1, 200));
 
-        Ok(json!({
-            "total_events": total_events_with_mitre,
-            "techniques": techniques,
-        }))
+            Ok(json!({
+                "total_events": total_events_with_mitre,
+                "techniques": techniques,
+            }))
+        };
+        run().map_err(reclassify_interrupt)
     }
 }
 
@@ -406,8 +638,6 @@ fn init_schema(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_alerts_level_ts ON alerts(rule_level, ts_epoch_ms DESC);
         CREATE INDEX IF NOT EXISTS idx_alerts_path ON alerts(syscheck_path);
         CREATE INDEX IF NOT EXISTS idx_alerts_index_ts ON alerts(index_name, ts_epoch_ms DESC);
-        CREATE INDEX IF NOT EXISTS idx_alerts_covering
-            ON alerts(ts_epoch_ms DESC, index_name, rule_level, agent_id, agent_name, syscheck_path, rule_id);
         CREATE INDEX IF NOT EXISTS idx_alerts_mitre_partial
             ON alerts(ts_epoch_ms DESC, agent_id, rule_id, rule_level, rule_desc, ts_iso, agent_name, mitre_ids_json)
             WHERE mitre_ids_json != '[]';
@@ -430,6 +660,21 @@ fn init_schema(conn: &Connection) -> Result<()> {
             INSERT INTO alerts_fts(rowid, searchable_text) VALUES (new.rowid, new.searchable_text);
         END;
         ",
+    )?;
+
+    // Migrasi idx_alerts_covering jika belum menyertakan kolom wildcard (data_path, sha256, url, rule_desc).
+    let mut col_stmt = conn.prepare("PRAGMA index_info('idx_alerts_covering')")?;
+    let cols: Vec<String> = col_stmt
+        .query_map([], |r| r.get::<_, String>(2))?
+        .filter_map(|r| r.ok())
+        .collect();
+    if !cols.is_empty() && !cols.iter().any(|c| c == "rule_desc") {
+        conn.execute("DROP INDEX IF EXISTS idx_alerts_covering", [])?;
+    }
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_alerts_covering
+         ON alerts(ts_epoch_ms DESC, index_name, rule_level, agent_id, agent_name, syscheck_path, rule_id, data_path, sha256, url, rule_desc)",
+        [],
     )?;
     Ok(())
 }
@@ -1667,6 +1912,15 @@ mod tests {
             crit_hits_plan
         );
 
+        let wildcard_plan = explain(
+            "SELECT rowid FROM alerts WHERE ts_epoch_ms >= 1000 AND ts_epoch_ms <= 2000 AND (INSTR(LOWER(COALESCE(syscheck_path, '')), 'e2e-') > 0 OR INSTR(LOWER(COALESCE(data_path, '')), 'e2e-') > 0 OR INSTR(LOWER(COALESCE(sha256, '')), 'e2e-') > 0 OR INSTR(LOWER(COALESCE(url, '')), 'e2e-') > 0 OR INSTR(LOWER(COALESCE(agent_name, '')), 'e2e-') > 0 OR INSTR(LOWER(COALESCE(rule_desc, '')), 'e2e-') > 0) ORDER BY ts_epoch_ms DESC LIMIT 2001",
+        );
+        assert!(
+            wildcard_plan.contains("COVERING INDEX idx_alerts_covering"),
+            "unexpected wildcard plan: {}",
+            wildcard_plan
+        );
+
         let mitre_plan = explain(
             "SELECT mitre_ids_json, rule_id, rule_level, rule_desc, ts_iso, agent_id, agent_name FROM alerts WHERE mitre_ids_json != '[]' ORDER BY ts_epoch_ms DESC",
         );
@@ -1675,5 +1929,166 @@ mod tests {
             "unexpected mitre plan: {}",
             mitre_plan
         );
+    }
+
+    #[test]
+    fn legacy_covering_index_migrates_doc_count_tracks_and_timeout_aborts() {
+        let dir = std::env::temp_dir().join(format!(
+            "soar-indexer-test-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+
+        // Buat DB bergaya lama dengan idx_alerts_covering tanpa rule_desc
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                CREATE TABLE alerts (
+                    rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_id TEXT NOT NULL,
+                    index_name TEXT NOT NULL,
+                    ts_epoch_ms INTEGER NOT NULL,
+                    ts_iso TEXT NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    agent_name TEXT NOT NULL,
+                    rule_id TEXT NOT NULL,
+                    rule_level INTEGER NOT NULL,
+                    rule_desc TEXT NOT NULL,
+                    syscheck_path TEXT,
+                    data_path TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    mitre_ids_json TEXT NOT NULL,
+                    searchable_text TEXT NOT NULL,
+                    source_json TEXT NOT NULL,
+                    UNIQUE(index_name, doc_id)
+                );
+                CREATE INDEX idx_alerts_covering ON alerts(ts_epoch_ms DESC, index_name, rule_level, agent_id, agent_name, syscheck_path, rule_id);
+                ",
+            )
+            .unwrap();
+        }
+
+        let store = AlertStore::open(&db_path).unwrap();
+        assert_eq!(store.count_docs().unwrap(), 0);
+
+        // Pastikan idx_alerts_covering sudah bermigrasi menyertakan rule_desc
+        {
+            let conn = store.conn.lock().unwrap();
+            let mut stmt = conn.prepare("PRAGMA index_info('idx_alerts_covering')").unwrap();
+            let cols: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(2))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            assert!(cols.iter().any(|c| c == "rule_desc"), "cols: {:?}", cols);
+        }
+
+        // Test doc_count tracking pada index, update, conflict, dan prune
+        let make_doc = |id: &str, ts: &str, desc: &str| IngestDoc {
+            id: id.into(),
+            index_name: "wazuh-alerts-4.x-2026.12.04".into(),
+            body: json!({
+                "@timestamp": ts,
+                "rule": { "id": "100001", "level": 7, "description": desc },
+                "agent": { "id": "003", "name": "e2e-check" },
+                "data": { "path": "/tmp/e2e-file" }
+            }),
+        };
+        let now_ts = Utc::now().to_rfc3339();
+        let old_ts = "2020-01-01T00:00:00Z";
+        store.index_doc(make_doc("d1", &now_ts, "first alert")).unwrap();
+        store.index_doc(make_doc("d1", &now_ts, "updated alert")).unwrap();
+        let bulk = store
+            .bulk_index(vec![
+                BulkOp {
+                    action: BulkActionKind::Create,
+                    doc: make_doc("d1", &now_ts, "conflict"),
+                },
+                BulkOp {
+                    action: BulkActionKind::Create,
+                    doc: make_doc("d2", &old_ts, "old e2e-drop"),
+                },
+            ])
+            .unwrap();
+        assert!(bulk[0].1.is_err());
+        assert!(bulk[1].1.is_ok());
+        assert_eq!(store.count_docs().unwrap(), 2);
+        assert_eq!(store.exact_count_docs().unwrap(), 2);
+
+        // Pencarian wildcard via read_conn melihat hasil & fast-path bekerja akurat
+        let outcome = store
+            .search(
+                None,
+                &json!({
+                    "size": 10,
+                    "query": {
+                        "bool": {
+                            "should": [
+                                { "wildcard": { "rule.description": { "value": "*e2e-drop*", "case_insensitive": true } } },
+                                { "wildcard": { "data.path": { "value": "*e2e-drop*", "case_insensitive": true } } }
+                            ],
+                            "minimum_should_match": 1
+                        }
+                    },
+                    "aggs": {
+                        "severity": {
+                            "filters": { "filters": { "HIGH": { "range": { "rule.level": { "gte": 7, "lt": 12 } } } } }
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+        assert_eq!(outcome.total_hits, 1);
+        assert_eq!(outcome.hits.len(), 1);
+        assert_eq!(outcome.aggregations["severity"]["buckets"]["HIGH"]["doc_count"], 1);
+
+        let pruned = store.prune_older_than_days(90).unwrap();
+        assert_eq!(pruned, 1);
+        assert_eq!(store.count_docs().unwrap(), 1);
+        assert_eq!(store.exact_count_docs().unwrap(), 1);
+
+        // Test query timeout / progress_handler membatalkan tanpa meninggalkan handler kotor
+        let filler: Vec<BulkOp> = (0..2200)
+            .map(|i| BulkOp {
+                action: BulkActionKind::Index,
+                doc: make_doc(&format!("bulk-{}", i), &now_ts, "filler event for progress handler"),
+            })
+            .collect();
+        store.bulk_index(filler).unwrap();
+        let timed_out_store = store.clone().with_query_timeout(std::time::Duration::from_nanos(1));
+        let err = timed_out_store
+            .search(
+                None,
+                &json!({
+                    "size": 10,
+                    "query": { "wildcard": { "rule.description": { "value": "*filler*", "case_insensitive": true } } }
+                }),
+            )
+            .unwrap_err();
+        assert!(
+            err.downcast_ref::<QueryTimeoutError>().is_some(),
+            "expected QueryTimeoutError, got: {:?}",
+            err
+        );
+
+        // Pastikan progress_handler sudah dibersihkan saat guard drop sehingga query normal sukses
+        let ok_after = store
+            .search(
+                None,
+                &json!({
+                    "size": 5,
+                    "query": { "wildcard": { "rule.description": { "value": "*filler*", "case_insensitive": true } } }
+                }),
+            )
+            .unwrap();
+        assert_eq!(ok_after.total_hits, 2200);
+
+        drop(timed_out_store);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
