@@ -25,8 +25,8 @@ Dokumen ini mencatat hasil security audit source code, konfigurasi deployment, d
 | **SA-06** | Medium | `dashboard/src/lib/session.ts`, `dashboard/src/app/api/auth/logout/route.ts` | (a) Jalur Cloudflare Access diam-diam melewati MFA jika `DASHBOARD_LOGIN_TOKEN` tidak valid; (b) `cfJwtCache` tidak dibatasi `payload.exp` & cache tidak dibatasi kapasitas; (c) JWKS tidak force-refresh saat `kid` baru muncul; (d) `logout` memanggil `cfJwtCache.clear()` global dari header tak terverifikasi. | **Diperbaiki** (fail-closed MFA, capped `exp` & bounded cache, force-refresh JWKS, logout hanya hapus cache sesi terverifikasi) |
 | **SA-07** | Medium | `scripts/fleet/installers.py` | Skrip installer/updater (Linux, macOS, Windows) tetap melanjutkan instalasi jika request checksum SHA-256 ke server gagal/kosong (fail-open). | **Diperbaiki** (fail-closed) |
 | **SA-08** | Medium | `deploy/hardened/docker-compose.yml`, `dashboard/package.json` | (a) Hardened compose menulis `DASHBOARD_AUTH_TOKEN` alih-alih `DASHBOARD_LOGIN_TOKEN`; (b) `shadcn` berada di `dependencies` sehingga menambah 17 temuan dependensi CLI ke `npm audit --omit=dev`. | **Diperbaiki** (sisa 3 temuan `npm audit` ada di `next`, `sharp`, `source-map-js`) |
-| **SA-09** | Medium | `dashboard/src/lib/session.ts` | Cookie lokal `soar_session` (TTL 8 jam) masih bersifat stateless HMAC tanpa `token_version` / revalidasi `active=1` ke SQLite jika akun dihapus setelah login. | **Backlog** |
-| **SA-10** | Low | `dashboard/src/lib/requestGuard.ts` | `originAllowed()` memakai fallback `x-forwarded-host` / `host` (aman di balik Cloudflare Tunnel, berisiko spoof jika port 3000 dibuka langsung); `clientIpFromCf()` memakai bucket `"local-client"` bersama untuk akses non-Cloudflare. | **Backlog** |
+| **SA-09** | Medium | `dashboard/src/lib/session.ts`, `scripts/fleet/users_cf.py` | Cookie lokal `soar_session` (TTL 8 jam) masih bersifat stateless HMAC tanpa `token_version` / revalidasi `active=1` ke SQLite jika akun dihapus setelah login. | **Diperbaiki (2026-12-04)** |
+| **SA-10** | Low | `dashboard/src/lib/requestGuard.ts` | `originAllowed()` memakai fallback `x-forwarded-host` / `host` (aman di balik Cloudflare Tunnel, berisiko spoof jika port 3000 dibuka langsung); `clientIpFromCf()` memakai bucket `"local-client"` bersama untuk akses non-Cloudflare. | **Diperbaiki (2026-12-04)** |
 | **SA-11** | Low | `scripts/fleet/security.py`, root lokal (`api_key_n8n.txt`) | `encrypt_secret()` jatuh ke plaintext jika `SOAR_SETTINGS_ENCRYPTION_KEY` belum diset; file lokal `api_key_n8n.txt` (gitignored) berizin `0644`. | **Backlog Operasional** |
 
 ---
@@ -68,17 +68,31 @@ Seluruh pengujian dijalankan setelah perbaikan diterapkan:
 - **Python Deploy (`deploy`)**: `python3 -m unittest discover -s deploy` (`7/7 PASS`).
 - **Next.js Dashboard (`dashboard`)**: `npm --prefix dashboard run check` (`36/36` unit test PASS termasuk skenario default-disabled `/api/session`, fail-closed MFA, dan rate limit MFA setup; `eslint` 0 error; `tsc --noEmit` 0 error; `next build` sukses).
 - **Rust Endpoint Agent (`agent-rs`)**: `cargo test --manifest-path agent-rs/Cargo.toml` (`21/21` `soar-agent` + `3/3` `soar-docker-stats` PASS).
-- **Production Dependency Audit (`npm --prefix dashboard audit --omit=dev`)**: turun dari `20` temuan (8 moderate, 9 high, 3 critical) menjadi `3` temuan (`next` `16.3.6` -> disarankan upgrade ke `16.4.6` pada rilis pemeliharaan berikutnya, serta `sharp` dan `source-map-js` yang berada di tree Next.js).
+- **Production Dependency Audit (`npm --prefix dashboard audit --omit=dev`)**: turun dari `20` temuan (8 moderate, 9 high, 3 critical) menjadi `3` temuan pada 2026-12-02, lalu turun menjadi **`1` temuan (`source-map-js` transitif di PostCSS)** pada 2026-12-04 setelah upgrade `next` ke `16.5.0` (menutup temuan `next` dan `sharp`).
 
 ---
 
-## 6. Penilaian Project Keseluruhan
+## 6. Pembaruan Tindak Lanjut (2026-12-04)
+
+1. **Penutupan `SA-09` (`token_version` & Revalidasi Cookie `soar_session`)**:
+   - Menambahkan kolom `token_version` pada tabel `users` (`scripts/fleet/users_cf.py` + migrasi `ALTER TABLE` di `scripts/fleet-monitor.py`), menaikkan `token_version` otomatis setiap perubahan `role`, `active`, `password`, maupun `disable`/`reset_mfa`, serta mendukung lookup by `username` di `GET /api/users/lookup`.
+   - `resolveSessionState()` di `dashboard/src/lib/session.ts` kini memvalidasi `active=1` dan `token_version` cookie lokal secara fail-closed (cache TTL 30 detik yang langsung diinvalidasi via `clearCachedUserSession` / `clearAllCachedEmailSessions` di `POST /api/users`).
+2. **Penutupan `SA-10` (`originAllowed` & `clientIpFromCf`)**:
+   - `originAllowed()` di `dashboard/src/lib/requestGuard.ts` tidak lagi jatuh ke header `X-Forwarded-Host` / `Host` yang dapat di-spoof ketika `DASHBOARD_ALLOWED_ORIGINS` dikonfigurasi (serta fail-closed di `NODE_ENV=production` jika allowlist kosong).
+   - `clientIpFromCf()` tetap memprioritaskan `cf-connecting-ip` dan mendukung `x-real-ip` / `x-forwarded-for` secara opt-in lewat `TRUST_PROXY_IP_HEADERS=true`.
+3. **Modularisasi `scripts/fleet-monitor.py` & Upgrade `next@16.5.0`**:
+   - Mengekstrak modul `scripts/fleet/ai_providers.py`, `scripts/fleet/users_cf.py`, dan `scripts/fleet/enrollment.py`, memangkas ukuran `scripts/fleet-monitor.py` dari 6.839 baris menjadi ~5.315 baris tanpa memutus kompatibilitas suite uji.
+   - Meng-upgrade `next` dan `eslint-config-next` ke `16.5.0`.
+
+---
+
+## 7. Penilaian Project Keseluruhan
 
 | Aspek Penilaian | Skor | Catatan |
 | :--- | :---: | :--- |
-| Arsitektur & Desain Sistem | **9.0 / 10** | Pemisahan tanggung jawab jelas antara Rust agent, Python control plane + SQLite durable state, Next.js Zero-Trust UI, Wazuh SIEM, n8n, dan MCP server. |
-| Keamanan & Zero-Trust Posture | **8.8 / 10** | Naik setelah penutupan bypass `/api/session`, penghapusan `NODE_TLS_REJECT_UNAUTHORIZED=0`, rate limit MFA setup, fail-closed MFA/checksum, dan cache invalidation. |
-| Kualitas Kode & Modularitas | **8.0 / 10** | Submodul `scripts/fleet/*` dan `agent-rs` bersih; `scripts/fleet-monitor.py` (>6.200 baris) masih perlu pemecahan bertahap ke router/handler terpisah. |
-| Testing & CI/CD | **9.0 / 10** | Lebih dari 280 automated test across Python, TypeScript, dan Rust lulus, disertai CI Gitleaks dan validasi konfigurasi. |
+| Arsitektur & Desain Sistem | **9.0 / 10** | Pemisahan tanggung jawab jelas antara Rust agent, Python control plane + SQLite durable state, Next.js Zero-Trust UI, `soar-indexer-rs`, n8n, dan MCP server. |
+| Keamanan & Zero-Trust Posture | **9.1 / 10** | Naik setelah penutupan `SA-09` (`token_version` + revalidasi `active=1`), `SA-10` (strict `originAllowed`), dan upgrade `next@16.5.0` (0 critical di `npm audit --omit=dev`). |
+| Kualitas Kode & Modularitas | **8.4 / 10** | Ekstraksi `ai_providers.py`, `users_cf.py`, dan `enrollment.py` ke `scripts/fleet/` memangkas `fleet-monitor.py` (~5.315 baris); `Handler` tetap dapat dipecah bertahap di siklus berikut. |
+| Testing & CI/CD | **9.0 / 10** | Lebih dari 295 automated test across Python, TypeScript, dan Rust lulus, disertai CI Gitleaks dan validasi konfigurasi. |
 | Dokumentasi & Operasional | **9.2 / 10** | Dokumentasi ID/EN lengkap, benchmark empiris, laporan insiden nyata, serta skrip backup, firewall, dan systemd timer tersedia. |
-| **Skor Total** | **8.8 / 10** | **Production-ready** dengan backlog minor terukur (`SA-09`, `SA-10`, `SA-11`, dan upgrade minor `next`). |
+| **Skor Total** | **8.9 / 10** | **Production-ready** dengan sisa backlog operasional minor (`SA-11` file `.env` / `SOAR_SETTINGS_ENCRYPTION_KEY` di host). |
