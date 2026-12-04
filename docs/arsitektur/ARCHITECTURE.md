@@ -4,7 +4,10 @@ Dokumentasi arsitektur teknis dari sistem SOAR open-source untuk deteksi malware
 
 ## 1. High-Level Architecture
 
-> Revisi 2026-09-04 (tindak lanjut bimbingan 2026-09-03): n8n digambar sebagai **otak orkestrasi pusat**. Dua jalur agen menuju n8n yang sama (Wazuh baseline + agen ringan hash-only). Semua keputusan (VT, AI, Telegram HITL) tetap di n8n.
+> **Revisi 2026-12-03/04 (Cutover Native Rust SOAR Core H6 & Modular Control Plane):**
+> Sejak tahap H6 (`WAZUH_ENABLED=false`), stack produksi beralih ke **Native Rust SOAR Core**: korelasi Sysmon/process-chain (`110001..110044`) dijalankan langsung di endpoint oleh `soar-agent` v0.4.0 (`process_chain.rs`), indexing OpenSearch-compatible dilayani oleh `soar-indexer-rs` (Axum + SQLite WAL/FTS5, `39,57 MiB` untuk `441.132` dokumen), control plane `fleet-monitor` dimodularisasi ke `scripts/fleet/`, dan dashboard Next.js 16.5 (`fleet-dashboard`) menyediakan **Quarantine Vault**, **MITRE ATT&CK Matrix**, **HITL Approval Queue**, **RBAC** (`token_version`), serta **Saved API Keys**. Stack Wazuh tetap tersedia untuk perbandingan komparatif. Lihat **§13** di bawah dan `docs/en/ARCHITECTURE.md`.
+>
+> **Revisi 2026-09-04 (tindak lanjut bimbingan 2026-09-03):** n8n digambar sebagai **otak orkestrasi pusat**. Dua jalur agen menuju n8n yang sama (Wazuh baseline + agen ringan hash-only). Semua keputusan (VT, AI, Telegram HITL) tetap di n8n.
 
 ```mermaid
 graph TB
@@ -573,3 +576,12 @@ Demonstrasi **cross-distribution multi-endpoint SOAR**:
 - [ ] Weekly SOC report generation
 - [x] Bersihkan node firewall-drop yatim di deteksi-malware.json (2026-06-03)
 - [x] Riwayat event per periode di dashboard (2026-10-04): event SOAR dipersist ke SQLite + digabung dengan alert Wazuh Indexer (`wazuh-alerts-*`) via `GET /api/events/history`; kontrol `PeriodFilter` di semua view event (lihat `docs/arsitektur/FLOW.md` bagian "Riwayat Event per Periode")
+
+## 13. Evolusi Native Rust SOAR Core (H6) & Quarantine Vault (2026-12-03..04)
+
+1. **Cutover `WAZUH_ENABLED=false`**:
+   - `soar-agent` v0.4.0 (`agent-rs/`) menjalankan sensor `process_chain.rs` (`110001..110044`), mengirim event langsung ke `fleet-monitor` / `n8n` (rute `Cabang Chain?` + `Ekstrak Chain`), dan melaporkan status eksekusi command (`POST /api/commands/ack`) dalam `14-20 ms` beserta snapshot `~/.soar-quarantine/manifest.json` lewat heartbeat (`agent_quarantine_manifest`).
+   - `soar-indexer-rs` (`:9200`, Axum + SQLite WAL/FTS5) menggantikan `wazuh.indexer` OpenSearch/JVM, menurunkan total host RAM produksi dari `4.562 MiB` menjadi `1.844-1.977 MiB`.
+2. **Modularisasi Control Plane & Hardening Auth**:
+   - `scripts/fleet-monitor.py` dipecah ke modul `scripts/fleet/` (`ai_providers.py`, `users_cf.py`, `enrollment.py`, `soc_ops.py`, `scan_enrichment.py`, `security.py`, `totp.py`, `installers.py`).
+   - Hardening firewall `scripts/firewall-soar.sh` (`SOAR-HOST`, `SOAR-DOCKER`, `SOAR-HOST6`) menutup port legacy Wazuh dari non-loopback, dan `dashboard` (Next.js `16.5.0`) menerapkan revalidasi sesi `token_version` (`SA-09`) serta strict `DASHBOARD_ALLOWED_ORIGINS` (`SA-10`).

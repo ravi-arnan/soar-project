@@ -2,7 +2,7 @@
 
 # Agentic-Driven Open-Source SOAR
 
-**Autonomous AI-Driven Security Orchestration, Automation, and Response Platform Built on Wazuh, n8n, Rust Endpoint Agents, and Human-in-the-Loop Governance**
+**Autonomous AI-Driven Security Orchestration, Automation, and Response Platform Built on Native Rust SOAR Core (`soar-agent` + `soar-indexer-rs`), Wazuh-Compatible Telemetry, n8n, and Human-in-the-Loop Governance**
 
 [![Status](https://img.shields.io/badge/status-active-success)](#)
 [![Release](https://img.shields.io/badge/release-v1.1.0-006BB4)](https://github.com/ravi-arnan/soar-project/releases/tag/v1.1.0)
@@ -33,8 +33,8 @@ Instead of relying purely on static `if-then` playbooks, this project places **A
    - **CRITICAL / High Confidence**: Autonomous execution of containment (`quarantine` or `sinkhole`) with real-time Telegram reporting.
    - **HIGH / Ambiguous**: The agent prepares full reasoning and mitigation context, then delegates final execution to a human analyst via **Human-in-the-Loop (HITL)** approval controls in Telegram and the Dashboard.
    - **INFO / Benign**: Routine OS and baseline artifacts are classified cleanly without quarantine actions or noisy external OSINT lookups, keeping analysts focused on real threats.
-4. **Lightweight Cross-Platform Endpoint Telemetry (`soar-agent` + Wazuh)**:
-   Endpoints run a lightweight Rust agent ([`agent-rs/`](agent-rs/)) supporting Linux, Windows, and macOS. Only metadata and SHA-256 hashes leave the endpoint; raw file contents are never uploaded.
+4. **Lightweight Cross-Platform Endpoint Telemetry (`soar-agent` v0.4.0 + `soar-indexer-rs`)**:
+   Endpoints run a lightweight Rust agent ([`agent-rs/`](agent-rs/)) supporting Linux, Windows, and macOS with built-in Sysmon `process_chain.rs` detection (`110001-110044`), local **Quarantine Vault** manifest sync, and `14-20 ms` ACK reporting. On the server, `soar-indexer-rs` ([`soar-indexer-rs/`](soar-indexer-rs/)) provides OpenSearch-compatible indexing over SQLite WAL/FTS5 in `39.57 MiB` RAM (eliminating the ~2.6 GiB JVM/Wazuh overhead when `WAZUH_ENABLED=false`, while retaining full Wazuh compatibility). Only metadata and SHA-256 hashes leave the endpoint; raw file contents are never uploaded.
 
 ---
 
@@ -46,10 +46,10 @@ Four core architectural layers:
 
 | Layer | Components & Responsibilities |
 |-------|-------------------------------|
-| **Endpoint Fleet** | `soar-agent` (Rust: FIM for `~/Downloads`, `~/Desktop`, USB; SHA-256 hashing; local quarantine/restore; on-demand scan) and `Wazuh Agent` (process-chain correlation and SIEM rules). |
+| **Endpoint Fleet** | `soar-agent` v0.4.0 (Rust: FIM for `~/Downloads`, `~/Desktop`, USB; native `process_chain.rs` Sysmon Event ID 1 rules `110001-110044`; SHA-256 hashing; local Quarantine Vault + manifest heartbeat sync; on-demand scan; command ACKs) and optional `Wazuh Agent` (legacy/hybrid mode when `WAZUH_ENABLED=true`). |
 | **Agentic Orchestration & AI** | `n8n` (playbook orchestration, deduplication, selective media triage), Multi-Provider AI Engine (dynamic Primary + Fallback LLM routing), and `soar_mcp_server.py` (MCP interface for external AI agents). |
-| **Control Plane & Threat Intel** | `fleet-monitor` (Python stdlib: SQLite durable event store, differential TTL verdict cache, Active Response command queue, RBAC, M2M API keys), `misp-index` (CIRCL OSINT feed), VirusTotal, MalwareBazaar, AlienVault OTX, Google Safe Browsing, and URLScan.io. |
-| **Dashboard & HITL Interface** | Next.js Web UI styled after Wazuh Dashboard (`WUI`), public zero-config agent installer portal (`/install`), `fleet-tui.py` (SSH curses TUI), and bidirectional Telegram Bot (`tg-callback-poller.py` + `alert-log.py`). |
+| **Control Plane & Threat Intel** | `fleet-monitor` (Python stdlib + modular [`scripts/fleet/`](scripts/fleet/): SQLite durable event store, differential TTL verdict cache, Active Response command queue, RBAC with `token_version` revalidation, M2M API keys), `soar-indexer-rs` (Rust Axum + SQLite WAL/FTS5 `:9200` indexer), `misp-index` (CIRCL OSINT feed), VirusTotal, MalwareBazaar, AlienVault OTX, Google Safe Browsing, and URLScan.io. |
+| **Dashboard & HITL Interface** | Next.js 16.5 Web UI styled after Wazuh Dashboard (`WUI`), public zero-config agent installer portal (`/install`), `fleet-tui.py` (SSH curses TUI), and bidirectional Telegram Bot (`tg-callback-poller.py` + `alert-log.py`). |
 
 Detailed architecture and flow references: [`docs/arsitektur/ARCHITECTURE.md`](docs/arsitektur/ARCHITECTURE.md), [`docs/arsitektur/FLOW.md`](docs/arsitektur/FLOW.md), [`docs/panduan/PANDUAN-DIAGRAM.md`](docs/panduan/PANDUAN-DIAGRAM.md).
 
@@ -62,7 +62,7 @@ Detailed architecture and flow references: [`docs/arsitektur/ARCHITECTURE.md`](d
 3. **Threat Intel Synthesis**: Hashes are checked against the SQLite verdict cache (differential TTL: 7 days malicious, 24 hours clean, 6 hours unknown), then evaluated via multi-source consensus across VirusTotal, MalwareBazaar, MISP OSINT, and AlienVault OTX (or Google Safe Browsing + URLScan.io for phishing URLs).
 4. **AI Agent Triage**: The active LLM generates contextual reasoning, MITRE ATT&CK mapping, and response recommendations, automatically failing over to the fallback provider if needed.
 5. **Tiered Execution**: Autonomous containment for `CRITICAL` threats, analyst HITL approval via Telegram/Dashboard for `HIGH` threats, and silent baseline logging for `INFO`/`BENIGN` artifacts.
-6. **Observability & Forensics**: All telemetry persists in SQLite and merges seamlessly with historical archives in Wazuh Indexer (`wazuh-alerts-*`).
+6. **Observability & Forensics**: All telemetry persists in SQLite (`events.db`), mirrors asynchronously to `soar-indexer-rs` (or Wazuh Indexer when `WAZUH_ENABLED=true`), and keeps endpoint quarantine state synchronized in the **Quarantine Vault** (`agent_quarantine_manifest`) with automatic triage updates upon ACK.
 
 ---
 
@@ -76,7 +76,7 @@ To avoid operational overlap across the SOC workflow, the three primary investig
 | **Threat Intel** | IoC reputation & AI reasoning | Inspect AI verdict (`MALICIOUS`, `SUSPICIOUS`, `BENIGN`), active model reasoning, **MITRE ATT&CK** mapping, mitigation guidance, and OSINT pivots/quarantine controls for non-`INFO` artifacts. |
 | **Integrity monitoring (FIM)** | Per-file inventory & host forensics | Audit monitored files by path with full metadata (`User`, `Group`, `Size`, `Inode`, `MD5`, `SHA1`, `SHA256`, `Permissions`), per-file change history, and Syscheck baseline assessment. |
 
-Additional modules: **Overview Hub**, **Agents Management & Detail** (with host risk indicators, per-agent **Command Execution ACK History**, and **Poll Token Rotation / Revocation**), **Deploy agent** (and public `/install` portal with SHA-256 verification and one-time `claim_secret` pickup), **MITRE ATT&CK Matrix** (live 30-day rule telemetry), **Network map** (with host risk indicators), **Users (RBAC)**, **API Keys (Step-Up 2FA + AI Agent Setup Prompt)**, **Settings (AI Engine with auto-persisted Saved API Keys, per-key diagnostics & OpenAI `max_completion_tokens` compatibility, Threat Intel Policy, Persistent Command Queue, and SHA-256 Hash-Chained Audit Trail)**, **Alert Triage Lifecycle** (`new`, `investigating`, `contained`, `false_positive`, `resolved`), **Web Dashboard HITL Approval Queue**, and **URL Deep-Linking**.
+Additional modules: **Overview Hub**, **Agents Management & Detail** (with host risk indicators, per-agent **Command Execution ACK History**, **Quarantine Vault** manifest sync & one-click restore, and **Poll Token Rotation / Revocation**), **Deploy agent** (and public `/install` portal with SHA-256 verification and one-time `claim_secret` pickup), **MITRE ATT&CK Matrix** (live 30-day rule telemetry backed by `soar-indexer-rs`), **Network map** (with host risk indicators), **Users (RBAC)**, **API Keys (Step-Up 2FA + one-click AI Agent Onboarding Prompt)**, **Settings (AI Engine with auto-persisted Saved API Keys, per-key diagnostics & OpenAI `max_completion_tokens` compatibility, Threat Intel Policy, Persistent Command Queue, and SHA-256 Hash-Chained Audit Trail)**, **Alert Triage Lifecycle** (`new`, `investigating`, `contained`, `false_positive`, `resolved` with server-side filtering and auto-triage sync), **Web Dashboard HITL Approval Queue**, and **URL Deep-Linking**.
 
 ---
 
@@ -84,11 +84,12 @@ Additional modules: **Overview Hub**, **Agents Management & Detail** (with host 
 
 | Component | Role | Baseline |
 |-----------|------|----------|
-| **Wazuh Manager & Indexer** | SIEM, process-chain rule correlation, OpenSearch storage, Active Response | 4.14.10 |
+| **soar-indexer-rs** | Native Rust Core (`H6`): Axum + SQLite WAL/FTS5 OpenSearch-compatible indexer (`:9200`) | Rust (`soar-indexer-rs/`) |
+| **Wazuh Manager & Indexer** | Optional legacy SIEM / OpenSearch backend (`WAZUH_ENABLED=true`) | 4.14.10 |
 | **n8n** | Webhook playbook orchestration and workflow automation | 2.48.8 |
-| **soar-agent** | Lightweight endpoint agent: FIM, SHA-256, quarantine, restore, scan | Rust (`agent-rs/`) |
-| **fleet-monitor** | Control plane API, SQLite history, VT/OSINT cache, RBAC & M2M keys | Python 3.12 stdlib |
-| **dashboard** | Wazuh-style Web UI, `/install` portal, auth & RBAC API proxy | Next.js 16 (App Router) |
+| **soar-agent** | Lightweight endpoint agent v0.4.0: FIM, `process_chain.rs`, SHA-256, Quarantine Vault, scan | Rust (`agent-rs/`) |
+| **fleet-monitor** | Control plane API, SQLite store, VT/OSINT cache, RBAC (`token_version`) & M2M keys | Python 3.12 stdlib (`scripts/fleet/`) |
+| **dashboard** | Wazuh-style Web UI, `/install` portal, auth & RBAC API proxy | Next.js 16.5 (App Router) |
 | **soar_mcp_server.py** | JSON-RPC 2.0 stdio MCP server for external AI agents | Python 3 stdlib |
 | **misp-index & alert-log** | CIRCL OSINT MISP feed sync and outbound Telegram alert observability | Python 3.12 stdlib |
 | **Cloudflare Zero Trust** | Tunnel ingress + Cloudflare Access SSO and session logout (`/cdn-cgi/access/logout`) | Cloudflare Access |
@@ -150,6 +151,7 @@ All metrics below are measured directly against live deployments (`scripts/bench
 | **VT Verdict Cache Hit Rate** | **41.7%** (`10/24` lookups, saves free-tier 4 req/min quota) | `N=12` cold/hot runs | [`bench-vt-cold-vs-cache-20261008.json`](docs/evaluasi/bench-vt-cold-vs-cache-20261008.json) |
 | **LLM Guardrail & Prompt-Injection Resilience** | **100%** rule adherence (`34/35` API successes, Jaccard `0.450`) | `7` scenarios x `N=5` (incl. malicious filename injection) | [`bench-llm-consistency-20261022.json`](docs/evaluasi/bench-llm-consistency-20261022.json) |
 | **Rust Endpoint Agent Footprint** | **~5.4 MB** Linux / **~12 MB** Windows binary, **~7-10 MB** RSS | >90% RAM reduction vs traditional Wazuh agent (~80-150 MB) | [`PERBANDINGAN-PENELITIAN.md`](docs/ilmiah/PERBANDINGAN-PENELITIAN.md) |
+| **Native Rust SOAR Core (`H6`)** | Server RAM **1,844-1,977 MiB** (down from `4,562 MiB`); `soar-indexer-rs` **39.57 MiB** (`441,132` docs, `4.92 ms` 30d agg, `12.34 queries/s`, `0` errors); **14-20 ms** quarantine/restore ACK | `N=30` (`concurrency=5`), `WAZUH_ENABLED=false` cutover | [`bench-native-core-20261203.json`](docs/evaluasi/bench-native-core-20261203.json) |
 
 ---
 
@@ -198,13 +200,15 @@ English guides live in [`docs/en/`](docs/en/), while extended academic evaluatio
 
 ```text
 soar-project/
-├── docker-compose.yml              # n8n, fleet-monitor, dashboard, health-monitor, poller, misp-index
-├── wazuh-docker/single-node/       # Wazuh manager + indexer + dashboard
-├── agent-rs/                       # soar-agent (Rust): FIM, SHA-256, quarantine, restore, scan
-├── dashboard/                      # Next.js Web UI (Wazuh/OUI primitives, /install, API proxies)
+├── docker-compose.yml              # n8n, fleet-monitor, dashboard, soar-indexer, health-monitor, poller, misp-index
+├── wazuh-docker/single-node/       # Optional legacy Wazuh manager + indexer + dashboard
+├── agent-rs/                       # soar-agent v0.4.0 (Rust): FIM, process_chain.rs, Quarantine Vault, scan
+├── soar-indexer-rs/                # Native Rust OpenSearch-compatible indexer (Axum + SQLite WAL/FTS5)
+├── dashboard/                      # Next.js 16.5 Web UI (Wazuh/OUI primitives, /install, API proxies)
 ├── deploy/                         # setup-server.sh, n8n-setup.py, OS installers, Ansible, NixOS
 ├── scripts/
 │   ├── fleet-monitor.py            # Control plane API, SQLite store, VT/OSINT cache, RBAC, API keys
+│   ├── fleet/                      # Modular control-plane packages (ai_providers, users_cf, enrollment, soc_ops, security, totp, installers, scan_enrichment)
 │   ├── soar_mcp_server.py          # JSON-RPC 2.0 stdio MCP server for external AI agents
 │   ├── fleet-tui.py                # Terminal dashboard (curses)
 │   ├── health-monitor.py           # Pipeline & container health monitor
@@ -220,15 +224,16 @@ soar-project/
 ## Local Verification & Tests
 
 ```bash
-# Dashboard unit tests (30/30), ESLint, TypeScript check, and Next.js production build
+# Dashboard unit tests (40/40), ESLint, TypeScript check, and Next.js production build
 npm --prefix dashboard run check
 
-# Full Python Backend, SOC Ops, MCP, AR & Setup test suites (217/217 in scripts, 7/7 in deploy)
+# Full Python Backend, SOC Ops, MCP, AR & Setup test suites (258/258 in scripts, 7/7 in deploy)
 python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 -m unittest discover -s deploy -p 'test_*.py'
 
-# Rust soar-agent unit tests (19/19)
+# Rust soar-agent & soar-indexer-rs unit tests
 cargo test --manifest-path agent-rs/Cargo.toml
+cargo test --manifest-path soar-indexer-rs/Cargo.toml
 ```
 
 ---
