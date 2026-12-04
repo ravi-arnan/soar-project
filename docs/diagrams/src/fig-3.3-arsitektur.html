@@ -25,13 +25,13 @@
 <body>
   <div class="frame">
     <p class="eyebrow">Architecture · Diagram Design</p>
-    <h1>Arsitektur SOAR Berlapis</h1>
+    <h1>Arsitektur SOAR Berlapis (Native Rust Core H6)</h1>
 
     <div class="diagram-container">
       <svg viewBox="0 0 900 620" xmlns="http://www.w3.org/2000/svg" role="img"
-           aria-labelledby="f33-title f33-desc">
-        <title id="f33-title">Arsitektur SOAR berlapis menurut kelompok komponen</title>
-        <desc id="f33-desc">Empat kelompok komponen: endpoint terdistribusi berisi agen ringan; server SOAR terpusat berisi Wazuh Manager, n8n, dan fleet-monitor; layanan eksternal berisi threat intelligence dan API LLM; serta human-in-the-loop berisi bot Telegram dan analis. Agen mengirim log ke Wazuh Manager yang meneruskan alert ke n8n, n8n berkonsultasi ke intel dan LLM, lalu berinteraksi dengan analis lewat Telegram dan memerintahkan Active Response ke Wazuh.</desc>
+           aria-labelledby="fig-3.3-arsitektur-title fig-3.3-arsitektur-desc">
+        <title id="fig-3.3-arsitektur-title">Arsitektur SOAR berlapis dengan Native Rust Core H6</title>
+        <desc id="fig-3.3-arsitektur-desc">Empat kelompok komponen: endpoint terdistribusi berisi soar-agent v0.4.0 (FIM, process_chain, Quarantine Vault); server SOAR terpusat berisi soar-indexer-rs, n8n, dan fleet-monitor + dashboard; layanan eksternal berisi threat intelligence dan multi-provider LLM API; serta human-in-the-loop berisi bot Telegram dan analis SOC.</desc>
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
           <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/></marker>
@@ -50,52 +50,67 @@
         <text x="56" y="474" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">HUMAN-IN-THE-LOOP</text>
 
         <!-- Connectors + labels -->
-        <path d="M400,110 V146 Q400,154 392,154 H179 Q171,154 171,162 V180" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
-        <rect x="250" y="148" width="40" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="270" y="157" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">HASH</text>
+        <!-- soar-agent -> n8n -->
+        <line x1="450" y1="110" x2="450" y2="176" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="410" y="136" width="80" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="450" y="145" fill="#7a8399" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.05em">HASH / CHAIN</text>
 
-        <path d="M500,110 V162 Q500,170 508,170 H721 Q729,170 729,178 V180" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- soar-agent -> fleet-monitor (heartbeat + vault) -->
+        <path d="M540,110 V132 Q540,140 548,140 H696 Q704,140 704,148 V180" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <rect x="576" y="134" width="96" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="624" y="143" fill="#7a8399" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.05em">HEARTBEAT + VAULT</text>
 
-        <line x1="286" y1="216" x2="335" y2="216" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- fleet-monitor -> soar-agent (AR Queue, accent) -->
+        <path d="M754,180 V90 Q754,82 746,82 H620" fill="none" stroke="#eb6c36" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+        <rect x="656" y="76" width="66" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="689" y="85" fill="#7a8399" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.05em">AR QUEUE</text>
 
-        <path d="M380,256 V282 Q380,290 372,290 H179 Q171,290 171,282 V252" fill="none" stroke="#eb6c36" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
-        <rect x="250" y="284" width="40" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="270" y="293" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">AR</text>
+        <!-- fleet-monitor -> soar-indexer-rs (sync :9200 via bottom rail of server zone) -->
+        <path d="M729,252 V282 Q729,290 721,290 H179 Q171,290 171,282 V252" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="236" y="284" width="66" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="269" y="293" fill="#7a8399" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.05em">SYNC :9200</text>
 
+        <!-- soar-indexer-rs <-> fleet-monitor query -->
+        <line x1="286" y1="216" x2="335" y2="216" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+
+        <!-- n8n -> fleet-monitor (log + AR) -->
+        <line x1="565" y1="236" x2="614" y2="236" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- n8n -> external services -->
         <path d="M410,256 V318 Q410,326 402,326 H179 Q171,326 171,334 V344" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
         <path d="M490,256 V318 Q490,326 498,326 H721 Q729,326 729,334 V344" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
 
+        <!-- n8n -> Telegram -->
         <line x1="450" y1="256" x2="450" y2="492" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
         <rect x="456" y="280" width="70" height="12" rx="2" fill="#f5f5f5"/>
         <text x="491" y="289" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">NOTIFIKASI</text>
 
+        <!-- Telegram -> Analis -> n8n -->
         <line x1="565" y1="536" x2="614" y2="536" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
         <path d="M614,512 H590 Q582,512 582,504 V224 Q582,216 574,216 H565" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
         <rect x="556" y="454" width="76" height="12" rx="2" fill="#f5f5f5"/>
         <text x="594" y="463" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">KEPUTUSAN</text>
 
-        <line x1="565" y1="236" x2="614" y2="236" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
-
         <!-- Nodes (painted last) -->
         <rect x="280" y="46" width="340" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="280" y="46" width="340" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <text x="450" y="72" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">soar-agent</text>
-        <text x="450" y="90" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Rust · Windows/Linux/macOS · hash-only</text>
+        <text x="450" y="72" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">soar-agent v0.4.0</text>
+        <text x="450" y="90" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Rust · FIM · process_chain · Quarantine Vault</text>
 
         <rect x="56" y="180" width="230" height="72" rx="6" fill="#f5f5f5"/>
         <rect x="56" y="180" width="230" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <text x="171" y="210" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Wazuh Manager</text>
-        <text x="171" y="228" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">rule · API :55000 · AR</text>
+        <text x="171" y="210" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">soar-indexer-rs</text>
+        <text x="171" y="228" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Axum + SQLite FTS5 · :9200</text>
 
         <rect x="335" y="176" width="230" height="80" rx="6" fill="#f5f5f5"/>
         <rect x="335" y="176" width="230" height="80" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
         <text x="450" y="210" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">n8n</text>
-        <text x="450" y="228" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">orkestrasi · 5 workflow</text>
+        <text x="450" y="228" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">orkestrasi · 6 workflow</text>
 
         <rect x="614" y="180" width="230" height="72" rx="6" fill="#f5f5f5"/>
         <rect x="614" y="180" width="230" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
         <text x="729" y="210" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">fleet-monitor</text>
-        <text x="729" y="228" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">dashboard :3000 · TUI</text>
+        <text x="729" y="228" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">dashboard :3000 · Vault · TUI</text>
 
         <rect x="56" y="344" width="230" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="56" y="344" width="230" height="64" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
@@ -105,17 +120,17 @@
         <rect x="614" y="344" width="230" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="614" y="344" width="230" height="64" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
         <text x="729" y="370" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">LLM API</text>
-        <text x="729" y="388" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">ringkasan + rekomendasi</text>
+        <text x="729" y="388" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">multi-provider + fallback</text>
 
         <rect x="335" y="492" width="230" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="335" y="492" width="230" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
         <text x="450" y="518" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Telegram Bot</text>
-        <text x="450" y="536" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">notifikasi + tombol</text>
+        <text x="450" y="536" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">notifikasi + tombol HITL</text>
 
         <rect x="614" y="492" width="230" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="614" y="492" width="230" height="64" rx="6" fill="rgba(79,93,117,0.10)" stroke="#7a8399" stroke-width="1"/>
         <text x="729" y="518" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Analis SOC</text>
-        <text x="729" y="536" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">isolasi / blokir / abaikan</text>
+        <text x="729" y="536" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">karantina / restore Vault / FP</text>
       </svg>
     </div>
   </div>
