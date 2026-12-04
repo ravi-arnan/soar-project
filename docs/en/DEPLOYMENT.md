@@ -7,7 +7,9 @@ Quick-start guide for deploying the **Agentic-Driven Open-Source SOAR** stack (`
 ### Server Host (Linux / VPS)
 - **OS**: Linux (Debian 12+, Ubuntu 22.04+, Rocky 9+, Fedora, or NixOS 25.05+)
 - **Runtime**: Docker Engine >= 20.10 with Docker Compose v2, `git`, `openssl`, `curl`, and `python3`
-- **Hardware**: Minimum 12 GB RAM (16 GB recommended when running the full Wazuh Indexer + n8n stack) and 80 GB disk
+- **Hardware**:
+  - **Native Rust Core (`H6`, `WAZUH_ENABLED=false`)**: 4 GB+ RAM (actual footprint ~1.9 GiB host RAM using `soar-indexer-rs` + `soar-agent` v0.4.0) and 20 GB+ disk
+  - **Full Legacy Wazuh Stack (`WAZUH_ENABLED=true`)**: Minimum 12 GB RAM (16 GB recommended for Wazuh Indexer + Manager) and 80 GB disk
 
 ### External Credentials
 - **VirusTotal API Key** (free tier works; protected by differential TTL verdict cache)
@@ -23,6 +25,8 @@ Quick-start guide for deploying the **Agentic-Driven Open-Source SOAR** stack (`
    Key variables to set in `.env`:
    - `PUBLIC_SOAR_URL`, `PUBLIC_ENROLL_URL`, `WAZUH_MANAGER_HOST`, `DASHBOARD_ALLOWED_ORIGINS`
    - `FLEET_COMMAND_TOKEN`, `FLEET_AGENT_POLL_TOKENS_JSON`, `DASHBOARD_LOGIN_TOKEN`, `SOAR_SETTINGS_ENCRYPTION_KEY`, `N8N_WEBHOOK_SECRET`
+   - `WAZUH_ENABLED` (`false` + `SOAR_INDEXER_SYNC=auto` for Native Rust Core `H6` with `soar-indexer-rs`, or `true` for legacy Wazuh)
+   - `TRUST_PROXY_IP_HEADERS` (`false` by default; set `true` only behind a trusted reverse proxy such as Caddy setting `X-Real-IP` / `X-Forwarded-For`)
    - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_ALLOWED_CHAT_IDS`
    - `WAZUH_API_USER`, `WAZUH_API_PASS`, `WAZUH_INDEXER_USER`, `WAZUH_INDEXER_PASS`
 
@@ -37,6 +41,7 @@ Quick-start guide for deploying the **Agentic-Driven Open-Source SOAR** stack (`
 3. **Verify Live Services**:
    - `n8n`: `http://127.0.0.1:5678/healthz`
    - `fleet-monitor`: `http://127.0.0.1:8080/healthz`
+   - `soar-indexer-rs` (H6 Native Core): `http://127.0.0.1:9200/healthz`
    - `misp-index`: `http://127.0.0.1:8090/healthz`
    - `alert-log`: `http://127.0.0.1:8091/healthz`
    - `dashboard`: `http://127.0.0.1:3000`
@@ -60,15 +65,16 @@ Newly enrolled agents appear under **Pending Approvals** in the dashboard and re
 Run all unit tests across the three runtimes before deploying changes:
 
 ```bash
-# 1. Python Backend, SOC Ops, MCP, AR & Setup (210+ tests)
+# 1. Python Backend, SOC Ops, MCP, AR & Setup (258 tests in scripts, 7 in deploy)
 python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 -m unittest discover -s deploy -p 'test_*.py'
 
-# 2. Next.js Dashboard (28 unit tests, ESLint, TypeScript, production build)
+# 2. Next.js Dashboard (40 unit tests across 9 suites, ESLint, TypeScript, production build)
 npm --prefix dashboard run check
 
-# 3. Rust soar-agent workspace
+# 3. Rust soar-agent & soar-indexer-rs workspaces (30+3 and 4 unit tests)
 cargo test --manifest-path agent-rs/Cargo.toml
+cargo test --manifest-path soar-indexer-rs/Cargo.toml
 ```
 
 ## 5. E2E Pipeline Smoke Check

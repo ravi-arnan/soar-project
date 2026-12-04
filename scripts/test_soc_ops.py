@@ -13,6 +13,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
@@ -65,12 +66,11 @@ class SocOpsTests(unittest.TestCase):
         fleet_monitor.FLEET_AGENT_POLL_TOKENS = {"009": TEST_POLL_TOKEN_009}
         fleet_monitor.COMMANDS.clear()
         fleet_monitor.EVENTS.clear()
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute("DELETE FROM commands")
             conn.execute("DELETE FROM audit_logs")
             conn.execute("DELETE FROM alert_triage")
             conn.execute("DELETE FROM enrolled_agents")
-            conn.commit()
 
     def request(self, method, path, body=None, token=None):
         headers = {}
@@ -179,9 +179,8 @@ class SocOpsTests(unittest.TestCase):
         self.assertIsNone(audit["broken_at_id"])
 
         # Tamper with an audit log entry in SQLite and verify chain_valid becomes False
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute("UPDATE audit_logs SET actor = 'attacker' WHERE id = (SELECT MIN(id) FROM audit_logs)")
-            conn.commit()
 
         code, tampered = self.request("GET", "/api/audit?verify=1", token=TEST_COMMAND_TOKEN)
         self.assertEqual(code, 200)
@@ -444,7 +443,7 @@ class SocOpsTests(unittest.TestCase):
             now_iso="2026-11-21T09:18:14+08:00",
         )
         # Belum melewati COMMAND_DELIVERED_ACK_TTL -> masih delivered
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
             fleet_monitor._fleet_soc.expire_stale_commands_conn(
                 conn, now_epoch=old_epoch + 60, now_iso="2026-11-21T09:19:09+08:00"

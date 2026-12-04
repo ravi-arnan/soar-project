@@ -53,6 +53,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test
 
+  rust-indexer-tests:
+    name: Rust soar-indexer-rs Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: soar-indexer-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+
   shell-and-compose:
     name: Shell Syntax & Docker Compose Validation
     runs-on: ubuntu-latest
