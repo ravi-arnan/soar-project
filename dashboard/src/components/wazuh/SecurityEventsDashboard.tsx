@@ -1150,7 +1150,7 @@ export function SecurityEventsDashboard({
                                   aria-label={`Blokir (sinkhole) domain ${dom} di agent ${row.agentId}`}
                                   className="w-7 h-7 inline-flex items-center justify-center border border-[#D3DAE6] rounded-[4px] bg-white hover:bg-[#FEF6E8] text-[#B25E09] transition-colors cursor-pointer disabled:opacity-50"
                                 >
-                                  <WuiIcon type="crossInCircleFilled" size="s" />
+                                  <WuiIcon type="cross" size="s" />
                                 </button>
                               )}
                               {st && (
