@@ -44,7 +44,7 @@ MAX_BODY_BYTES = 262144
 MAX_LIMIT = 1000
 MAX_LOG_BYTES = 10 * 1024 * 1024
 MAX_LOG_BACKUPS = 5
-DECISION_ACTIONS = ("quarantine", "false_positive", "acknowledged")
+DECISION_ACTIONS = ("quarantine", "sinkhole", "false_positive", "acknowledged")
 _lock = threading.Lock()
 DECISIONS = {}
 

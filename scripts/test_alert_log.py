@@ -247,6 +247,34 @@ class TestAlertLog(unittest.TestCase):
         self.assertEqual(_get(self.base + "/decision/pending?overdue=1", self.auth)["count"], 0)
         self.assertEqual(_get(self.base + "/decision/pending?overdue_only=1", self.auth)["count"], 0)
 
+    def test_phishing_sinkhole_decision_pending_and_resolve(self):
+        reg = _post(
+            self.base + "/decision/pending",
+            {
+                "hash": "phish:0123456789abcdef",
+                "agent_id": "009",
+                "agent_name": "nixbox",
+                "filepath": "https://login-fake.example.test/auth",
+                "filename": "login-fake.example.test",
+                "severity": "MEDIUM",
+                "tier": "hitl-phish-review",
+                "action_kind": "sinkhole",
+                "hitl": True,
+                "deadline_secs": 900,
+                "workflow": "Deteksi Phishing",
+            },
+            self.auth,
+        )
+        self.assertTrue(reg["ok"])
+        res = _post(
+            self.base + "/decision/resolve",
+            {"hash": reg["did"], "action": "sinkhole", "by": "analyst"},
+            self.auth,
+        )
+        self.assertTrue(res["ok"] and res["found"])
+        self.assertEqual(res["action"], "sinkhole")
+        self.assertEqual(res["filepath"], "https://login-fake.example.test/auth")
+
 
 if __name__ == "__main__":
     unittest.main()

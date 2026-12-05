@@ -31,6 +31,18 @@ def _env_int_limit(name, default, low=1, high=1000):
     return default
 
 
+def _extract_sinkhole_domain(target):
+    raw = str(target or "").strip()
+    if not raw:
+        return ""
+    if "://" in raw:
+        parsed = urllib.parse.urlparse(raw)
+        host = parsed.hostname or ""
+    else:
+        host = raw.split("/")[0].split("?")[0].split("#")[0].split("@")[-1].split(":")[0]
+    return host.strip().lower().rstrip(".")
+
+
 def _enroll_error(h, fmt, status_code, message):
     if fmt == "text":
         h._plain_kv(status_code, [("error", message)])
@@ -657,7 +669,7 @@ def _post_webhook_log(h, fm):
             fm.EVENTS.append(ev)
             del fm.EVENTS[:-fm.EVENTS_MAX]
         fm._event_store_insert(ev)
-        if str(ev.get("status") or "").strip().lower() == "quarantined":
+        if str(ev.get("status") or "").strip().lower() in ("quarantined", "sinkholed", "blocked"):
             keys = [ev["id"]]
             if ev.get("agent_id") and ev.get("agent_id") != "-" and ev.get("hash"):
                 keys.append(f"{ev['agent_id']}:{str(ev['hash']).strip().lower()}")
@@ -665,7 +677,7 @@ def _post_webhook_log(h, fm):
                 fm._db,
                 keys,
                 "contained",
-                note="Otomatis dikarantina oleh playbook SOAR",
+                note="Otomatis dimitigasi oleh playbook SOAR",
                 updated_by="soar-playbook",
             )
         h._json(200, {"status": "ok", "id": ev["id"]})
@@ -1686,13 +1698,14 @@ def _post_hitl_resolve(h, fm):
             r_aid = raw_aid.zfill(3) if raw_aid.isdigit() else raw_aid
             r_path = str(resolved.get("filepath") or "").strip()
             r_hash = str(resolved.get("hash") or payload["hash"]).strip().lower()
-            if r_action == "quarantine" and r_aid and r_path:
+            if r_action in ("quarantine", "sinkhole") and r_aid and r_path:
+                cmd_target = _extract_sinkhole_domain(r_path) if r_action == "sinkhole" else r_path
                 with _fleet_locks.STATE_LOCK:
                     is_rust = r_aid in fm.FLEET_AGENT_POLL_TOKENS
-                if is_rust:
+                if is_rust and cmd_target:
                     try:
                         cmd_obj = fm._validate_command(
-                            {"agent_id": r_aid, "action": "quarantine", "target": r_path, "by": f"hitl:{actor}"}
+                            {"agent_id": r_aid, "action": r_action, "target": cmd_target, "by": f"hitl:{actor}"}
                         )
                         now_iso = datetime.now(fm.WITA).isoformat()
                         with _fleet_locks.COMMANDS_LOCK:
@@ -1706,14 +1719,14 @@ def _post_hitl_resolve(h, fm):
                             "channel": "rust_command_queue",
                             "command_id": persisted["id"],
                             "agent_id": r_aid,
-                            "action": "quarantine",
-                            "target": r_path,
+                            "action": r_action,
+                            "target": cmd_target,
                         }
                     except Exception as cmd_exc:
                         ar_dispatched = {"channel": "rust_command_queue", "error": str(cmd_exc)}
             triage_st = (
                 "contained"
-                if r_action == "quarantine"
+                if r_action in ("quarantine", "sinkhole")
                 else "false_positive"
                 if r_action == "false_positive"
                 else "investigating"

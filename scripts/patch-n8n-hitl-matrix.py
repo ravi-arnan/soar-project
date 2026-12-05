@@ -196,6 +196,7 @@ if (p.did) {
   }
 }
 const filePath = (reg && reg.filepath) || p.filePath || '';
+const url = p.url || (p.isPhishing ? filePath : '');
 const agentId = (reg && reg.agent_id) || p.agentId || '000';
 // Keputusan analis juga dicatat ke fleet-monitor -> tampil di dashboard
 // (audit trail yang bisa dilihat, bukan cuma edit teks pesan Telegram).
@@ -207,7 +208,7 @@ try {
     headers: { 'Content-Type': 'application/json' },
     body: {
       agent_id: agentId, agent: (reg && reg.agent_name) || '',
-      path: filePath, hash: (reg && reg.hash) || '',
+      path: p.isPhishing ? url : filePath, url: p.isPhishing ? url : '', hash: (reg && reg.hash) || '',
       severity: (reg && reg.severity) || 'INFO',
       status: p.logStatus, by: p.analyst, action: p.registryAction,
       ai: 'keputusan analis via Telegram (' + p.analyst + ')',
@@ -216,7 +217,7 @@ try {
   });
   logged = true;
 } catch (e) { /* fail-open */ }
-return [{ json: { ...p, filePath: filePath, agentId: agentId,
+return [{ json: { ...p, filePath: filePath, url: url, agentId: agentId,
   registry: reg, decision_action: p.registryAction, fleet_logged: logged } }];
 // patch:hitl-matrix:v1""" % (ALERT_LOG_URL, FLEET_URL)
 
@@ -235,7 +236,7 @@ const cq = body.callback_query || {};
 const data = String(cq.data || '');
 const parts = data.split(':');
 const action = parts[0] || '';
-const did = parts[2] || '';
+const did = parts.slice(2).join(':');
 const text = (cq.message && cq.message.text) || '';
 
 // Fallback legacy: tombol lama tidak membawa did, jadi target dibaca dari teks
@@ -253,9 +254,9 @@ const urlClean = urlMatch ? unesc(urlMatch[1]) : '';
 const isPhishing = (action === 'pblk' || action === 'pign');
 const doBlock = (action === 'q' || action === 'iso' || action === 'pblk');
 const registryAction = (action === 'q' || action === 'iso') ? 'quarantine'
-  : (doBlock ? 'acknowledged' : (action === 'a' ? 'acknowledged' : 'false_positive'));
-const logStatus = doBlock ? 'analyst-quarantine'
-  : (action === 'a' ? 'analyst-ack' : 'analyst-fp');
+  : (action === 'pblk' ? 'sinkhole' : (action === 'a' ? 'acknowledged' : 'false_positive'));
+const logStatus = (action === 'q' || action === 'iso') ? 'analyst-quarantine'
+  : (action === 'pblk' ? 'analyst-sinkhole' : (action === 'a' ? 'analyst-ack' : 'analyst-fp'));
 
 const decidedAt = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Makassar' });
 
@@ -283,34 +284,65 @@ AR_JS = """// patch:hitl-matrix:v1
 // 'tandai FP' dan 'sudah ditinjau' hanya audit (tanpa AR) -> jalur tetap linear
 // (tanpa cabang FALSE IF, lihat gotcha n8n 2.40).
 const p = $('Catat Keputusan').first().json;
-let command = null, arg = null;
-if (p.action === 'pblk') { command = '!block-domain'; arg = p.url; }
-else if (p.decision_action === 'quarantine' && !p.isPhishing) {
-  command = '!quarantine-file'; arg = p.filePath;
-}
-if (!command || !arg) {
+const decisionAction = String(p.decision_action || '').toLowerCase();
+const isDomain = p.action === 'pblk' || decisionAction === 'block' || decisionAction === 'sinkhole';
+const isQuarantine = !isDomain && (decisionAction === 'quarantine' && !p.isPhishing);
+const rawTarget = isDomain ? (p.url || p.filePath || '') : (p.filePath || '');
+if ((!isDomain && !isQuarantine) || !rawTarget) {
   return [{ json: { status: 'tanpa-ar', command: null, arg: null,
     agentId: p.agentId, decision_action: p.decision_action,
     detail: 'tidak ada tindakan aktif untuk aksi ini' } }];
 }
-const token = $('Get Wazuh Token').first().json.data.token;
-let response;
-try {
-  response = await this.helpers.httpRequest({
-    method: 'PUT',
-    url: 'https://172.17.0.1:55000/active-response?agents_list=' + p.agentId + '&wait_for_complete=true',
-    headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ command: command, arguments: [arg] }),
-    rejectUnauthorized: false, timeout: 30000
-  });
-} catch (e) {
-  response = { error: 'exception', detail: String((e && e.message) || e).slice(0, 200) };
+let arg = rawTarget;
+if (isDomain) {
+  const s = String(rawTarget).trim();
+  try { arg = new URL(s).hostname || s; } catch (e) {
+    arg = s.replace(/^[a-z]+:\\/\\//i, '').split(/[/?#:]/)[0];
+  }
+  arg = arg.toLowerCase().trim().replace(/\\.$/, '');
 }
-const ok = response && (response.error === 0
-  || (response.error === undefined && (!response.failed_items || response.failed_items.length === 0)));
-return [{ json: { status: ok ? 'terkirim' : 'gagal', command, arg,
+const command = isDomain ? '!block-domain' : '!quarantine-file';
+const fleetAction = isDomain ? 'sinkhole' : 'quarantine';
+const agentId = String(p.agentId || '001').padStart(3, '0');
+let token = '';
+try { token = $('Get Wazuh Token').first().json?.data?.token || ''; } catch (e) {}
+let response = null;
+let ok = false;
+if (token) {
+  try {
+    response = await this.helpers.httpRequest({
+      method: 'PUT',
+      url: 'https://host.docker.internal:55000/active-response?agents_list=' + encodeURIComponent(agentId) + '&wait_for_complete=true',
+      headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: command, arguments: [arg] }),
+      rejectUnauthorized: false, timeout: 15000
+    });
+    ok = Boolean(response && (response.error === 0
+      || (response.error === undefined && (!response.failed_items || response.failed_items.length === 0))));
+  } catch (e) {
+    response = { error: 'exception', detail: String((e && e.message) || e).slice(0, 200) };
+  }
+}
+let fleetQueued = false;
+if (!ok) {
+  const ftok = ($env.FLEET_COMMAND_TOKEN || '').trim();
+  const headers = { 'Content-Type': 'application/json' };
+  if (ftok) headers['Authorization'] = 'Bearer ' + ftok;
+  try {
+    const fresp = await this.helpers.httpRequest({
+      method: 'POST',
+      url: '%s/api/commands',
+      headers,
+      body: JSON.stringify({ agent_id: agentId, action: fleetAction, target: arg, by: 'telegram-hitl:' + (p.analyst || 'analyst') }),
+      timeout: 10000,
+    });
+    fleetQueued = Boolean(fresp && (fresp.status === 'queued' || fresp.ok));
+    if (fleetQueued) ok = true;
+  } catch (e) {}
+}
+return [{ json: { status: ok ? (fleetQueued ? 'diantrekan-fleet' : 'terkirim') : 'gagal', command, arg,
   agentId: p.agentId, decision_action: p.decision_action, ar_response: response } }];
-// patch:hitl-matrix:v1"""
+// patch:hitl-matrix:v1""" % FLEET_URL
 
 EDIT_JS_TEXT = (
     "={{ (() => { const c = $('Catat Keputusan').first().json;"
@@ -319,15 +351,18 @@ EDIT_JS_TEXT = (
     " const esc = (s) => String(s ?? '').replace(/([_*`\\[])/g, '\\\\$1');"
     " const head = c.decision_action === 'quarantine'"
     "   ? '\\u2705 *KEPUTUSAN ANALIS: KARANTINA FILE*'"
-    "   : (c.decision_action === 'acknowledged'"
-    "     ? '\\ud83e\\uddfe *SUDAH DITINJAU (tanpa aksi otomatis)*'"
-    "     : '\\ud83d\\udeab *DITANDAI FALSE POSITIVE*');"
+    "   : (c.decision_action === 'sinkhole'"
+    "     ? '\\u2705 *KEPUTUSAN ANALIS: BLOKIR DOMAIN*'"
+    "     : (c.decision_action === 'acknowledged'"
+    "       ? '\\ud83e\\uddfe *SUDAH DITINJAU (tanpa aksi otomatis)*'"
+    "       : '\\ud83d\\udeab *DITANDAI FALSE POSITIVE*'));"
     " const tgt = c.isPhishing ? c.url : c.filePath;"
+    " const needsArNote = (c.decision_action === 'quarantine' || c.decision_action === 'sinkhole');"
     " return head + '\\n\\n' + '\\ud83c\\udfaf Target: ' + esc(tgt || '-')"
     "   + '\\n\\ud83d\\udda5\\ufe0f Agent: ' + esc(c.agentId)"
-    "   + (c.decision_action === 'quarantine'"
+    "   + (needsArNote"
     "      ? '\\n\\ud83d\\udee1\\ufe0f Status AR: ' + esc(a.status || '-') : '')"
-    "   + '\\n\\ud83e\\udd16 Sumber target: ' + (c.filePath && r.found ? 'registry keputusan' : 'teks pesan')"
+    "   + '\\n\\ud83e\\udd16 Sumber target: ' + ((c.filePath || c.url) && r.found ? 'registry keputusan' : 'teks pesan')"
     "   + '\\n\\ud83d\\udc64 Oleh: ' + esc(c.analyst)"
     "   + '\\n\\ud83d\\udd50 ' + esc(c.decidedAt); })() }}"
 )

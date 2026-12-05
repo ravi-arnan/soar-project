@@ -348,6 +348,69 @@ class SocOpsTests(unittest.TestCase):
             mock_srv.shutdown()
             mock_srv.server_close()
 
+    def test_hitl_resolve_sinkhole_extracts_domain_and_queues_command(self):
+        class _MockPhishAlertLogHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                resp = {
+                    "ok": True,
+                    "found": True,
+                    "duplicate": False,
+                    "did": body.get("did") or "phishdid1234",
+                    "hash": body.get("hash") or "phish:0123456789abcdef",
+                    "agent_id": "009",
+                    "filepath": "https://evil-login.example.test/auth?u=1",
+                    "severity": "MEDIUM",
+                    "action": body.get("action", "sinkhole"),
+                    "by": body.get("by", "analyst"),
+                    "response_secs": 8,
+                }
+                raw = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        mock_srv = HTTPServer(("127.0.0.1", 0), _MockPhishAlertLogHandler)
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        old_url = os.environ.get("ALERT_LOG_URL")
+        os.environ["ALERT_LOG_URL"] = f"http://127.0.0.1:{mock_srv.server_port}"
+        try:
+            code, res = self.request(
+                "POST",
+                "/api/hitl/resolve",
+                {
+                    "did": "phishdid1234",
+                    "hash": "phish:0123456789abcdef",
+                    "agent_id": "009",
+                    "action": "sinkhole",
+                    "by": "ravi@soar.local",
+                    "note": "Block phishing domain",
+                },
+                token=TEST_COMMAND_TOKEN,
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(res["ok"])
+            self.assertIsNotNone(res["ar_dispatched"])
+            self.assertEqual(res["ar_dispatched"]["action"], "sinkhole")
+            self.assertEqual(res["ar_dispatched"]["target"], "evil-login.example.test")
+            self.assertEqual(len(fleet_monitor.COMMANDS.get("009", [])), 1)
+            self.assertEqual(fleet_monitor.COMMANDS["009"][0]["action"], "sinkhole")
+            self.assertEqual(fleet_monitor.COMMANDS["009"][0]["target"], "evil-login.example.test")
+        finally:
+            if old_url is None:
+                os.environ.pop("ALERT_LOG_URL", None)
+            else:
+                os.environ["ALERT_LOG_URL"] = old_url
+            mock_srv.shutdown()
+            mock_srv.server_close()
+
     def test_agent_risk_level_classification(self):
         # Agent 009: CRITICAL alert -> level 'high'
         self.request(

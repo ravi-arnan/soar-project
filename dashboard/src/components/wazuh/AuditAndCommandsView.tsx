@@ -42,6 +42,7 @@ export interface HitlDecisionRecord {
   filename?: string;
   severity?: string;
   tier?: string;
+  action_kind?: string;
   title?: string;
   status: 'pending' | 'escalated' | 'resolved' | 'expired' | string;
   created_at?: string;
@@ -764,7 +765,7 @@ export function HitlPendingQueuePanel({
 
   async function resolveDecision(
     rec: HitlDecisionRecord,
-    action: 'quarantine' | 'false_positive' | 'acknowledged'
+    action: 'quarantine' | 'sinkhole' | 'false_positive' | 'acknowledged'
   ) {
     setBusyDid(rec.did || rec.hash);
     setFeedback('');
@@ -910,10 +911,10 @@ export function HitlPendingQueuePanel({
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => resolveDecision(d, 'quarantine')}
+                            onClick={() => resolveDecision(d, d.action_kind === 'sinkhole' ? 'sinkhole' : 'quarantine')}
                             className="px-2 py-1 rounded border border-[#D3DAE6] bg-white text-[#BD271E] hover:bg-[#FAFBFD] hover:border-[#BD271E] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                           >
-                            Karantina (Approve)
+                            {d.action_kind === 'sinkhole' ? 'Blokir Domain (Approve)' : 'Karantina (Approve)'}
                           </button>
                           <button
                             type="button"

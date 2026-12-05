@@ -869,7 +869,7 @@ def enrich_events_with_triage(db_fn, events):
             item["triage_updated_at"] = t_rec.get("updated_at", "")
         else:
             ev_status = str(item.get("status") or "").strip().lower()
-            default_triage = "contained" if ev_status == "quarantined" else "new"
+            default_triage = "contained" if ev_status in ("quarantined", "sinkholed", "blocked") else "new"
             item.setdefault("triage_status", default_triage)
             item.setdefault("triage_assignee", "")
             item.setdefault("triage_note", "")
