@@ -1287,9 +1287,12 @@ async fn main() -> Result<()> {
                 let is_url_file = lower.ends_with(".url")
                     || lower.ends_with(".desktop")
                     || lower.ends_with(".webloc");
-                let is_html = lower.ends_with(".html") || lower.ends_with(".htm");
+                let is_phish_doc = lower.ends_with(".html")
+                    || lower.ends_with(".htm")
+                    || lower.ends_with(".eml")
+                    || lower.ends_with(".svg");
 
-                if is_url_file || is_html {
+                if is_url_file || is_phish_doc {
                     let urls = extract_urls(&path);
                     for url in &urls {
                         info!(url = %url, path = %path.display(), "URL -> webhook phishing");
@@ -1696,38 +1699,53 @@ fn validate_sinkhole_domain(domain: &str) -> Result<String> {
     Ok(dom)
 }
 
-/// Sinkhole domain ke 0.0.0.0 di hosts file (perintah dashboard via queue).
-/// Idempoten: entry ganda tidak ditulis ulang. Butuh privilege tulis hosts.
-fn do_sinkhole(domain: &str) -> Result<String> {
+fn sinkhole_hosts_file(hosts_path: &Path, domain: &str) -> Result<String> {
     let dom = validate_sinkhole_domain(domain)?;
-    #[cfg(unix)]
-    let hosts_path = "/etc/hosts";
-    #[cfg(windows)]
-    let hosts_path = "C:\\Windows\\System32\\drivers\\etc\\hosts";
     let entry = format!("0.0.0.0 {} # soar-sinkhole", dom);
+    let www_entry = (!dom.starts_with("www.")).then(|| format!("0.0.0.0 www.{} # soar-sinkhole", dom));
     let content = std::fs::read_to_string(hosts_path).unwrap_or_default();
-    if content.lines().any(|l| l.trim() == entry) {
+    let has_dom = content.lines().any(|l| l.trim() == entry);
+    let has_www = www_entry
+        .as_ref()
+        .map(|w| content.lines().any(|l| l.trim() == w))
+        .unwrap_or(true);
+    if has_dom && has_www {
         info!(domain = %dom, "sinkhole sudah ada, lewati");
         return Ok(entry);
     }
-    let backup = format!("{}.soar-bak", hosts_path);
-    if !Path::new(&backup).exists() {
+    let backup = format!("{}.soar-bak", hosts_path.display());
+    if hosts_path.exists() && !Path::new(&backup).exists() {
         let _ = std::fs::copy(hosts_path, &backup);
     }
     use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().append(true).open(hosts_path)?;
-    writeln!(f, "{}", entry)?;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(hosts_path)?;
+    if !content.is_empty() && !content.ends_with('\n') {
+        writeln!(f)?;
+    }
+    if !has_dom {
+        writeln!(f, "{}", entry)?;
+    }
+    if let Some(ref w) = www_entry {
+        if !has_www {
+            writeln!(f, "{}", w)?;
+        }
+    }
     info!(domain = %dom, "sinkholed via hosts");
     Ok(entry)
 }
 
-/// Hapus entri sinkhole milik SOAR untuk domain tertentu dari hosts file.
-fn do_unsinkhole(domain: &str) -> Result<String> {
-    let dom = validate_sinkhole_domain(domain)?;
+/// Sinkhole domain ke 0.0.0.0 di hosts file (perintah dashboard via queue).
+/// Idempoten: entry ganda tidak ditulis ulang. Butuh privilege tulis hosts.
+fn do_sinkhole(domain: &str) -> Result<String> {
     #[cfg(unix)]
-    let hosts_path = "/etc/hosts";
+    let hosts_path = Path::new("/etc/hosts");
     #[cfg(windows)]
-    let hosts_path = "C:\\Windows\\System32\\drivers\\etc\\hosts";
+    let hosts_path = Path::new("C:\\Windows\\System32\\drivers\\etc\\hosts");
+    sinkhole_hosts_file(hosts_path, domain)
+}
+
+fn unsinkhole_hosts_file(hosts_path: &Path, domain: &str) -> Result<String> {
+    let dom = validate_sinkhole_domain(domain)?;
     let content = std::fs::read_to_string(hosts_path)?;
     let www_dom = format!("www.{}", dom);
     let mut removed = 0usize;
@@ -1751,6 +1769,15 @@ fn do_unsinkhole(domain: &str) -> Result<String> {
     std::fs::write(hosts_path, out)?;
     info!(domain = %dom, removed, "unsinkholed via hosts");
     Ok(format!("unsinkholed {} ({} entries removed)", dom, removed))
+}
+
+/// Hapus entri sinkhole milik SOAR untuk domain tertentu dari hosts file.
+fn do_unsinkhole(domain: &str) -> Result<String> {
+    #[cfg(unix)]
+    let hosts_path = Path::new("/etc/hosts");
+    #[cfg(windows)]
+    let hosts_path = Path::new("C:\\Windows\\System32\\drivers\\etc\\hosts");
+    unsinkhole_hosts_file(hosts_path, domain)
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
@@ -2595,6 +2622,27 @@ mod tests {
             validate_sinkhole_domain("Phish-Login.Example.TEST.").unwrap(),
             "phish-login.example.test"
         );
+    }
+
+    #[test]
+    fn sinkhole_and_unsinkhole_hosts_roundtrip_handles_www_and_idempotency() {
+        let dir = std::env::temp_dir().join("soar-test-hosts-roundtrip");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hosts = dir.join("hosts");
+        std::fs::write(&hosts, "127.0.0.1 localhost\n").unwrap();
+
+        sinkhole_hosts_file(&hosts, "phish-login.example.test").unwrap();
+        sinkhole_hosts_file(&hosts, "phish-login.example.test").unwrap();
+        let after_add = std::fs::read_to_string(&hosts).unwrap();
+        assert_eq!(after_add.matches("0.0.0.0 phish-login.example.test # soar-sinkhole").count(), 1);
+        assert_eq!(after_add.matches("0.0.0.0 www.phish-login.example.test # soar-sinkhole").count(), 1);
+
+        unsinkhole_hosts_file(&hosts, "phish-login.example.test").unwrap();
+        let after_del = std::fs::read_to_string(&hosts).unwrap();
+        assert_eq!(after_del, "127.0.0.1 localhost\n");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
