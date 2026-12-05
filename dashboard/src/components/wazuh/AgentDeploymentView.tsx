@@ -5,7 +5,6 @@ import { WuiIcon } from '../wui/WuiIcon';
 import { formatWazuhTime } from '@/lib/fleet';
 import { AgentInstallerPanel } from './AgentInstallerPanel';
 import {
-  WuiBadge,
   WuiCallOut,
   WuiHealth,
   WuiModal,
@@ -238,7 +237,9 @@ export function AgentDeploymentView({ onBackToAgents, userRole = 'viewer' }: Age
               Pending agent approvals ({pendingRequests.length})
             </span>
             {pendingRequests.length > 0 && (
-              <WuiBadge tone="warning">{pendingRequests.length} menunggu</WuiBadge>
+              <span className="text-[12px] font-medium text-[#935E00]">
+                {pendingRequests.length} menunggu
+              </span>
             )}
           </div>
         }
