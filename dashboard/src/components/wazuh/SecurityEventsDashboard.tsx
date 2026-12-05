@@ -968,7 +968,9 @@ export function SecurityEventsDashboard({
                 <th className="py-2.5 px-3">Agent</th>
                 <th className="py-2.5 px-3">Agent name</th>
                 <th className="py-2.5 px-3">Hash (VT)</th>
+                <th className="py-2.5 px-3">Rule</th>
                 <th className="py-2.5 px-3">Description</th>
+                <th className="py-2.5 px-3">Status</th>
                 <th className="py-2.5 px-3 text-center">Level</th>
                 <th className="py-2.5 px-3 text-right">Severity</th>
                 <th className="py-2.5 px-3 text-right">Aksi</th>
@@ -977,7 +979,7 @@ export function SecurityEventsDashboard({
             <tbody className="divide-y divide-[#EBEFF5]">
               {!visibleAlerts.length && (
                 <tr>
-                  <td colSpan={10} className="py-8 text-center text-[#8A94A6]">
+                  <td colSpan={12} className="py-8 text-center text-[#8A94A6]">
                     {loading ? (
                       'memuat riwayat…'
                     ) : (
@@ -1059,31 +1061,36 @@ export function SecurityEventsDashboard({
                           '-'
                         )}
                       </td>
+                      <td className="py-2 px-3 font-mono text-[11px] font-semibold text-[#5A626F] whitespace-nowrap">
+                        <span
+                          title={
+                            mitre
+                              ? `${mitre.id} - ${mitre.name} (rule ${row.ruleId})`
+                              : row.ruleId
+                          }
+                        >
+                          {mitre ? mitre.id : row.ruleId || '-'}
+                        </span>
+                      </td>
                       <td className="py-2 px-3 text-[#1A1C21] max-w-md">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {mitre && (
-                            <span
-                              className="shrink-0 font-mono text-[11px] font-semibold text-[#5A626F]"
-                              title={`${mitre.id} - ${mitre.name}`}
-                            >
-                              {mitre.id}
-                            </span>
-                          )}
-                          {row.triageStatus && row.triageStatus !== 'new' && (
-                            <span
-                              className={`inline-flex shrink-0 items-center px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
-                                row.triageStatus === 'contained' || row.triageStatus === 'resolved'
-                                  ? 'bg-[#E6F4F3] text-[#017D73]'
-                                  : row.triageStatus === 'investigating'
-                                  ? 'bg-[#FEF6E8] text-[#B25E09]'
-                                  : 'bg-[#F0F4F8] text-[#535966]'
-                              }`}
-                            >
-                              {row.triageStatus.replace('_', ' ')}
-                            </span>
-                          )}
-                          <span className="truncate">{row.description}</span>
-                        </div>
+                        <span className="block truncate" title={row.description}>
+                          {row.description}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 whitespace-nowrap">
+                        <span
+                          className={`text-[11px] uppercase ${
+                            row.triageStatus === 'contained' || row.triageStatus === 'resolved'
+                              ? 'text-[#017D73] font-semibold'
+                              : row.triageStatus === 'investigating'
+                              ? 'text-[#B25E09] font-semibold'
+                              : row.triageStatus === 'false_positive'
+                              ? 'text-[#535966] font-medium'
+                              : 'text-[#8A94A6] font-medium'
+                          }`}
+                        >
+                          {(row.triageStatus || 'new').replace('_', ' ')}
+                        </span>
                       </td>
                       <td className="py-2 px-3 text-center">
                         <span
@@ -1168,7 +1175,7 @@ export function SecurityEventsDashboard({
                     {/* Expandable row with Kibana-style formatted properties */}
                     {isExpanded && (
                       <tr className="bg-[#FAFBFD]">
-                        <td colSpan={10} className="p-3.5">
+                        <td colSpan={12} className="p-3.5">
                           <div className="bg-white border border-[#D3DAE6] rounded-[4px] overflow-hidden">
                             {/* Drawer Header */}
                             <div className="flex flex-wrap items-center justify-between border-b border-[#EBEFF5] px-4 py-2.5 bg-[#FAFBFD]">
