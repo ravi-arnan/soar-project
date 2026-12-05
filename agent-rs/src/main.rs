@@ -4,7 +4,7 @@ use notify::{Event, EventKind, RecursiveMode, Watcher};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
@@ -69,6 +69,10 @@ struct Args {
     /// Interval polling sensor Process-Chain Sysmon Event ID 1 pada Windows (detik, 0 = mati).
     #[arg(long, default_value = "5")]
     process_chain_poll_secs: u64,
+
+    /// File log phishing/proxy eksternal yang di-tail realtime (JSON event_type=phishing_url atau Squid access.log), dipisah koma.
+    #[arg(long, value_delimiter = ',')]
+    phishing_log: Option<Vec<String>>,
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -330,17 +334,149 @@ fn extract_urls(path: &Path) -> Vec<String> {
 /// Ekstensi yang memicu sensor phishing (selain tetap/divert jalur malware).
 /// Bentuk sama dengan payload uji E3 (rule 100002) yang dipakai benchmark.
 fn build_phishing_payload(args: &Args, path: &Path, url: &str) -> serde_json::Value {
+    build_phishing_payload_with_src(args, path, url, "0.0.0.0", "file_sensor")
+}
+
+fn build_phishing_payload_with_src(
+    args: &Args,
+    path: &Path,
+    url: &str,
+    srcip: &str,
+    source: &str,
+) -> serde_json::Value {
     serde_json::json!({
         "rule": {"id": "100002", "level": 10, "description": "Phishing URL detected."},
         "agent": {"id": args.agent_id, "name": args.agent_name},
         "timestamp": chrono::Utc::now().to_rfc3339(),
         "data": {
             "url": url,
-            "srcip": "0.0.0.0",
+            "srcip": srcip,
+            "source": source,
             "event_type": "phishing_url",
             "source_file": path.to_string_lossy()
         }
     })
+}
+
+/// Parse 1 baris log phishing eksternal (JSON `/var/log/phishing-events.log` atau Squid access.log).
+/// Mengembalikan `(url, srcip, source)` bila baris memuat indikator URL `http(s)://`.
+fn parse_phishing_log_line(line: &str) -> Option<(String, String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(ev_type) = v.get("event_type").and_then(|x| x.as_str()) {
+                if ev_type != "phishing_url" {
+                    return None;
+                }
+            }
+            let url = v
+                .pointer("/data/url")
+                .or_else(|| v.get("url"))
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim())
+                .filter(|s| s.starts_with("https://") || s.starts_with("http://"))?;
+            let srcip = v
+                .pointer("/data/srcip")
+                .or_else(|| v.get("srcip"))
+                .or_else(|| v.get("client_ip"))
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("0.0.0.0");
+            let source = v
+                .pointer("/data/source")
+                .or_else(|| v.get("source"))
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("phishing_log");
+            return Some((url.to_string(), srcip.to_string(), source.to_string()));
+        }
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let url = tokens
+        .iter()
+        .copied()
+        .find(|t| t.starts_with("https://") || t.starts_with("http://"))?
+        .trim_end_matches(|c| matches!(c, '"' | '\'' | ',' | ';'));
+    if url.len() <= 10 {
+        return None;
+    }
+    let srcip = tokens
+        .get(2)
+        .copied()
+        .filter(|t| t.parse::<std::net::IpAddr>().is_ok())
+        .unwrap_or("0.0.0.0");
+    Some((url.to_string(), srcip.to_string(), "proxy_squid".to_string()))
+}
+
+fn spawn_phishing_log_tailer(
+    log_paths: Vec<PathBuf>,
+    http: reqwest::Client,
+    args: Args,
+    poll_token: String,
+) {
+    info!(?log_paths, "sensor tail log phishing aktif");
+    tokio::spawn(async move {
+        let mut offsets: HashMap<PathBuf, u64> = HashMap::new();
+        for p in &log_paths {
+            let init_len = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            offsets.insert(p.clone(), init_len);
+        }
+        let mut seen: HashMap<String, std::time::Instant> = HashMap::new();
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let now = std::time::Instant::now();
+            seen.retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(60));
+            for p in &log_paths {
+                let Ok(meta) = std::fs::metadata(p) else {
+                    continue;
+                };
+                let cur_len = meta.len();
+                let prev_off = offsets.get(p).copied().unwrap_or(0);
+                let start_off = if cur_len < prev_off { 0 } else { prev_off };
+                if cur_len == start_off {
+                    continue;
+                }
+                let Ok(mut f) = File::open(p) else {
+                    continue;
+                };
+                if f.seek(SeekFrom::Start(start_off)).is_err() {
+                    continue;
+                }
+                let mut reader = BufReader::new(f);
+                let mut buf = String::new();
+                while let Ok(n) = reader.read_line(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if let Some((url, srcip, source)) = parse_phishing_log_line(&buf) {
+                        let key = url.to_lowercase();
+                        if !seen.contains_key(&key) {
+                            seen.insert(key, now);
+                            let payload = build_phishing_payload_with_src(&args, p, &url, &srcip, &source);
+                            post_payload_with_retry(
+                                &http,
+                                &args.phishing_webhook,
+                                &args.webhook_secret,
+                                &poll_token,
+                                &payload,
+                                &url,
+                            )
+                            .await;
+                        }
+                    }
+                    buf.clear();
+                }
+                if let Ok(pos) = reader.stream_position() {
+                    offsets.insert(p.clone(), pos);
+                }
+            }
+        }
+    });
 }
 
 /// Retry 3x backoff dipakai jalur malware, phishing, maupun sensor process-chain.
@@ -1189,6 +1325,23 @@ async fn main() -> Result<()> {
         args.agent_name.clone(),
         args.process_chain_poll_secs,
     );
+
+    if let Some(ref raw_logs) = args.phishing_log {
+        let log_paths: Vec<PathBuf> = raw_logs
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        if !log_paths.is_empty() {
+            spawn_phishing_log_tailer(
+                log_paths,
+                http.clone(),
+                args.clone(),
+                fleet_poll_token.clone(),
+            );
+        }
+    }
     let canaries = Arc::new(Mutex::new(canaries));
     let event_sem = Arc::new(tokio::sync::Semaphore::new(4));
 
@@ -2513,6 +2666,7 @@ mod tests {
             scan_interval_secs: 0,
             scan_roots: None,
             process_chain_poll_secs: 5,
+            phishing_log: None,
         };
 
         let normal_payload = build_payload(&args, Path::new("/tmp/test.exe"), "abc123hash");
@@ -2594,6 +2748,7 @@ mod tests {
             scan_interval_secs: 0,
             scan_roots: None,
             process_chain_poll_secs: 5,
+            phishing_log: None,
         };
 
         let canary_payload = build_canary_ransomware_payload(&args, &canary_path, &tampered_hash);
@@ -2807,5 +2962,34 @@ mod tests {
             "fallback klasik X25519 harus tetap tersedia"
         );
         assert!(reqwest::Client::builder().build().is_ok());
+    }
+
+    #[test]
+    fn parse_phishing_log_line_handles_json_and_squid_and_ignores_non_url() {
+        let json_line = r#"{"event_type":"phishing_url","url":"https://fake-bca.example.test/login","srcip":"192.168.1.50","source":"dns_pihole"}"#;
+        assert_eq!(
+            parse_phishing_log_line(json_line),
+            Some((
+                "https://fake-bca.example.test/login".to_string(),
+                "192.168.1.50".to_string(),
+                "dns_pihole".to_string()
+            ))
+        );
+
+        let squid_line = "1733400000.123 142 10.10.0.25 TCP_MISS/200 1842 GET https://phish-sso.example.test/auth - HIER_DIRECT/1.2.3.4 text/html";
+        assert_eq!(
+            parse_phishing_log_line(squid_line),
+            Some((
+                "https://phish-sso.example.test/auth".to_string(),
+                "10.10.0.25".to_string(),
+                "proxy_squid".to_string()
+            ))
+        );
+
+        assert_eq!(
+            parse_phishing_log_line(r#"{"event_type":"other","url":"https://ok.example.test"}"#),
+            None
+        );
+        assert_eq!(parse_phishing_log_line("plain log line without url"), None);
     }
 }
