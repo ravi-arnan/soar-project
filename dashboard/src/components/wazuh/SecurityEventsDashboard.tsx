@@ -1105,13 +1105,15 @@ export function SecurityEventsDashboard({
                         {(() => {
                           const st = arState[row.id];
                           const dom = row.rawUrl ? domainOf(row.rawUrl) : '';
+                          const isLocalFilePath =
+                            Boolean(row.rawPath) && !/^https?:\/\//i.test(row.rawPath);
                           const isInfo = row.severity === 'INFO' || row.level <= 3;
                           if (isInfo || !canWrite) {
                             return <span className="text-[#8A94A6]">-</span>;
                           }
                           return (
                             <span className="inline-flex items-center gap-1.5">
-                              {row.rawPath && (
+                              {isLocalFilePath && (
                                 <>
                                   <button
                                     type="button"
@@ -1144,10 +1146,11 @@ export function SecurityEventsDashboard({
                                   type="button"
                                   disabled={Boolean(st) || row.agentId === '-'}
                                   onClick={() => queueCommand(row.id, row.agentId, 'sinkhole', dom)}
-                                  title={`Sinkhole ${dom} di agent ${row.agentId}`}
-                                  className="text-[11px] font-medium text-[#B25E09] border border-[#F5D9A8] bg-[#FEF6E8] hover:bg-[#FDEFD4] px-1.5 py-0.5 rounded disabled:opacity-50"
+                                  title={`Blokir (sinkhole) domain ${dom} di agent ${row.agentId}`}
+                                  aria-label={`Blokir (sinkhole) domain ${dom} di agent ${row.agentId}`}
+                                  className="w-7 h-7 inline-flex items-center justify-center border border-[#D3DAE6] rounded-[4px] bg-white hover:bg-[#FEF6E8] text-[#B25E09] transition-colors cursor-pointer disabled:opacity-50"
                                 >
-                                  Blokir
+                                  <WuiIcon type="crossInCircleFilled" size="s" />
                                 </button>
                               )}
                               {st && (
@@ -1155,7 +1158,7 @@ export function SecurityEventsDashboard({
                                   {st}
                                 </span>
                               )}
-                              {!row.rawPath && !dom && <span className="text-[#8A94A6]">-</span>}
+                              {!isLocalFilePath && !dom && <span className="text-[#8A94A6]">-</span>}
                             </span>
                           );
                         })()}
