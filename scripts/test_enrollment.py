@@ -141,6 +141,47 @@ class TestAgentEnrollment(unittest.TestCase):
         self.assertIn("launchctl", mac_update)
         self.assertNotIn("/api/enroll/request", mac_update)
 
+    def test_07_pending_capacity_limit(self):
+        from fleet.enrollment import EnrollmentCapacityError
+
+        cur_pending = len(fm._enroll_requests_list(status_filter="pending"))
+        req = fm._enroll_request_create(
+            hostname="cap-ok", os_name="linux", max_pending=cur_pending + 1
+        )
+        with self.assertRaises(EnrollmentCapacityError):
+            fm._enroll_request_create(
+                hostname="cap-blocked", os_name="linux", max_pending=cur_pending + 1
+            )
+        # Setelah satu pending di-reject, kapasitas terbuka kembali
+        fm._enroll_request_reject(req["request_id"], rejected_by="admin_test")
+        req2 = fm._enroll_request_create(
+            hostname="cap-reopen", os_name="linux", max_pending=cur_pending + 1
+        )
+        self.assertEqual(req2["status"], "pending")
+        fm._enroll_request_reject(req2["request_id"], rejected_by="admin_test")
+
+    def test_08_client_ip_from_headers_trust_boundary(self):
+        from fleet.security import client_ip_from_headers
+
+        # Proxy loopback & Docker bridge mempercayai CF-Connecting-IP valid
+        self.assertEqual(
+            client_ip_from_headers({"CF-Connecting-IP": "203.0.113.10"}, "127.0.0.1"),
+            "203.0.113.10",
+        )
+        self.assertEqual(
+            client_ip_from_headers({"CF-Connecting-IP": "2001:db8::1"}, "172.18.0.3"),
+            "2001:db8::1",
+        )
+        # Header tidak valid atau peer LAN non-proxy ditolak (anti-spoof)
+        self.assertEqual(
+            client_ip_from_headers({"CF-Connecting-IP": "not-an-ip"}, "127.0.0.1"),
+            "127.0.0.1",
+        )
+        self.assertEqual(
+            client_ip_from_headers({"CF-Connecting-IP": "203.0.113.10"}, "192.168.1.50"),
+            "192.168.1.50",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

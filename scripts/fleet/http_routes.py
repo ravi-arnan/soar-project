@@ -11,10 +11,31 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from . import enrollment as _fleet_enroll
 from . import locks as _fleet_locks
 from . import scan_enrichment as _fleet_scan
 from . import security as _fleet_sec
 from . import soc_ops as _fleet_soc
+
+_ENROLL_REQUEST_LIMITER = _fleet_sec.SlidingWindowLimiter(max_attempts=10, window_secs=900.0)
+_ENROLL_STATUS_FAIL_LIMITER = _fleet_sec.SlidingWindowLimiter(max_attempts=20, window_secs=900.0)
+
+
+def _env_int_limit(name, default, low=1, high=1000):
+    raw = os.environ.get(name, "").strip()
+    if raw:
+        try:
+            return max(low, min(high, int(raw)))
+        except ValueError:
+            pass
+    return default
+
+
+def _enroll_error(h, fmt, status_code, message):
+    if fmt == "text":
+        h._plain_kv(status_code, [("error", message)])
+    else:
+        h._json(status_code, {"error": message})
 
 
 def handle_get(h, parsed, fm):
@@ -322,17 +343,18 @@ def _get_enroll_and_settings(h, parsed, fm):
         claim_secret = qs.get("claim_secret", [""])[0].strip()
         fmt = (qs.get("format", [""])[0] or "").strip().lower()
         if not req_id:
-            if fmt == "text":
-                h._plain_kv(400, [("error", "request_id diperlukan")])
-            else:
-                h._json(400, {"error": "request_id diperlukan"})
+            _enroll_error(h, fmt, 400, "request_id diperlukan")
+            return True
+        client_ip = _fleet_sec.client_ip_from_headers(h.headers, h.client_address[0])
+        status_fail_max = _env_int_limit("ENROLL_STATUS_FAIL_RATE_LIMIT", 20)
+        if not _ENROLL_STATUS_FAIL_LIMITER.allow(client_ip, max_attempts=status_fail_max):
+            _enroll_error(h, fmt, 429, "Terlalu banyak percobaan status enrollment; coba lagi nanti.")
             return True
         data, code, err = fm._enroll_claim_status(req_id, claim_secret=claim_secret)
         if err:
-            if fmt == "text":
-                h._plain_kv(code, [("error", err)])
-            else:
-                h._json(code, {"error": err})
+            if code in (403, 404):
+                _ENROLL_STATUS_FAIL_LIMITER.record(client_ip)
+            _enroll_error(h, fmt, code, err)
             return True
         if fmt == "text":
             h._plain_kv(
@@ -1252,12 +1274,16 @@ def _post_enroll(h, parsed, fm):
         if err:
             return
         fmt = (urllib.parse.parse_qs(parsed.query).get("format", [""])[0] or "").strip().lower()
+        client_ip = _fleet_sec.client_ip_from_headers(h.headers, h.client_address[0])
+        req_max = _env_int_limit("ENROLL_RATE_LIMIT_MAX", 10)
+        if not _ENROLL_REQUEST_LIMITER.consume(client_ip, max_attempts=req_max):
+            _enroll_error(h, fmt, 429, "Terlalu banyak permohonan enrollment; coba lagi nanti.")
+            return
         try:
             hostname = str(data.get("hostname", "")).strip()
             os_name = str(data.get("os", "linux")).strip()
             arch = str(data.get("arch", "x86_64")).strip()
-            ip = h.client_address[0]
-            req = fm._enroll_request_create(hostname, os_name, arch, ip)
+            req = fm._enroll_request_create(hostname, os_name, arch, client_ip)
             if fmt == "text":
                 h._plain_kv(
                     201,
@@ -1277,11 +1303,10 @@ def _post_enroll(h, parsed, fm):
                     "status": "pending",
                 },
             )
+        except _fleet_enroll.EnrollmentCapacityError as cap_err:
+            _enroll_error(h, fmt, 429, str(cap_err))
         except Exception as e:
-            if fmt == "text":
-                h._plain_kv(400, [("error", str(e))])
-            else:
-                h._json(400, {"error": str(e)})
+            _enroll_error(h, fmt, 400, str(e))
         return
     if not fm._bearer_matches(h.headers, fm.FLEET_COMMAND_TOKEN):
         h._unauthorized()

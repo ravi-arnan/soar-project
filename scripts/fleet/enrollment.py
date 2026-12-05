@@ -3,6 +3,7 @@
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import hmac
+import os
 import secrets
 import sqlite3
 import time
@@ -11,6 +12,23 @@ import uuid
 from . import locks as _fleet_locks
 
 WITA = timezone(timedelta(hours=8))
+DEFAULT_MAX_PENDING_ENROLLMENTS = 50
+
+
+class EnrollmentCapacityError(ValueError):
+    """Dilempar ketika antrean permohonan enrollment pending mencapai batas maksimum."""
+
+
+def _resolve_max_pending(max_pending=None):
+    if max_pending is not None:
+        return max(1, int(max_pending))
+    raw = os.environ.get("ENROLL_MAX_PENDING", "").strip()
+    if raw:
+        try:
+            return max(1, min(1000, int(raw)))
+        except ValueError:
+            pass
+    return DEFAULT_MAX_PENDING_ENROLLMENTS
 
 
 def load_enrolled_agents(conn, poll_tokens, valid_agent_id_fn, min_secret_len):
@@ -29,7 +47,9 @@ def load_enrolled_agents(conn, poll_tokens, valid_agent_id_fn, min_secret_len):
         print(f"gagal memuat enrolled agents dari database: {e}", flush=True)
 
 
-def enroll_request_create(db_fn, hash_api_key_fn, hostname, os_name="linux", arch="x86_64", ip=""):
+def enroll_request_create(
+    db_fn, hash_api_key_fn, hostname, os_name="linux", arch="x86_64", ip="", max_pending=None
+):
     clean_host = (hostname or "workstation").strip()[:64]
     clean_os = (os_name or "linux").strip().lower()[:32]
     clean_arch = (arch or "x86_64").strip()[:32]
@@ -38,8 +58,19 @@ def enroll_request_create(db_fn, hash_api_key_fn, hostname, os_name="linux", arc
     claim_secret = secrets.token_hex(24)
     claim_secret_hash = hash_api_key_fn(claim_secret)
     created_at = datetime.now(WITA).isoformat()
+    cap = _resolve_max_pending(max_pending)
 
     with closing(db_fn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        pending_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM agent_enrollment_requests WHERE status = 'pending'"
+            ).fetchone()[0]
+        )
+        if pending_count >= cap:
+            raise EnrollmentCapacityError(
+                f"Antrean enrollment penuh ({pending_count}/{cap} pending); tunggu persetujuan admin."
+            )
         conn.execute(
             """INSERT INTO agent_enrollment_requests
             (id, hostname, os, arch, ip, status, claim_secret_hash, created_at)

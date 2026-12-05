@@ -351,3 +351,118 @@ class AiCircuitBreaker:
                 }
                 for prov, st in self._state.items()
             }
+
+
+_DOCKER_BRIDGE_NET = ipaddress.ip_network("172.16.0.0/12")
+
+
+def _parse_valid_ip(raw):
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
+def _is_trusted_proxy(remote_ip):
+    ip_obj = _parse_valid_ip(remote_ip)
+    if ip_obj is None:
+        return False
+    if ip_obj.is_loopback:
+        return True
+    if ip_obj.version == 4 and ip_obj in _DOCKER_BRIDGE_NET:
+        return True
+    return os.environ.get("TRUST_PROXY_IP_HEADERS", "").strip().lower() in ("1", "true", "yes")
+
+
+def client_ip_from_headers(headers, remote_ip):
+    """Ekstrak IP klien dengan aman (hanya percaya header proxy bila peer loopback/Docker/opt-in)."""
+    fallback = str(remote_ip or "").strip() or "unknown"
+    if not _is_trusted_proxy(fallback):
+        return fallback
+
+    def _get(name):
+        if headers is None:
+            return ""
+        return headers.get(name) or ""
+
+    cf_ip = _parse_valid_ip(_get("CF-Connecting-IP"))
+    if cf_ip is not None:
+        return str(cf_ip)
+    if os.environ.get("TRUST_PROXY_IP_HEADERS", "").strip().lower() in ("1", "true", "yes"):
+        real_ip = _parse_valid_ip(_get("X-Real-IP"))
+        if real_ip is not None:
+            return str(real_ip)
+        xff = _get("X-Forwarded-For")
+        if xff:
+            parts = [p.strip() for p in str(xff).split(",") if p.strip()]
+            if parts:
+                rightmost = _parse_valid_ip(parts[-1])
+                if rightmost is not None:
+                    return str(rightmost)
+    return fallback
+
+
+class SlidingWindowLimiter:
+    """Rate limiter sliding-window thread-safe dengan batas kapasitas key."""
+
+    def __init__(self, max_attempts=10, window_secs=900.0, max_keys=5000):
+        self.max_attempts = max(1, int(max_attempts))
+        self.window_secs = max(1.0, float(window_secs))
+        self.max_keys = max(16, int(max_keys))
+        self._lock = threading.Lock()
+        self._attempts = {}
+
+    def _prune_locked(self, key, now):
+        cutoff = now - self.window_secs
+        entries = [ts for ts in self._attempts.get(key, ()) if ts > cutoff]
+        if entries:
+            self._attempts[key] = entries
+        else:
+            self._attempts.pop(key, None)
+        return entries
+
+    def _evict_if_full_locked(self, now):
+        if len(self._attempts) <= self.max_keys:
+            return
+        cutoff = now - self.window_secs
+        stale = [k for k, v in self._attempts.items() if not v or v[-1] <= cutoff]
+        for k in stale:
+            self._attempts.pop(k, None)
+        if len(self._attempts) > self.max_keys:
+            self._attempts.clear()
+
+    def allow(self, key, max_attempts=None):
+        limit = self.max_attempts if max_attempts is None else max(1, int(max_attempts))
+        now = time.time()
+        with self._lock:
+            return len(self._prune_locked(key, now)) < limit
+
+    def record(self, key):
+        now = time.time()
+        with self._lock:
+            entries = self._prune_locked(key, now)
+            entries.append(now)
+            self._attempts[key] = entries
+            self._evict_if_full_locked(now)
+
+    def consume(self, key, max_attempts=None):
+        limit = self.max_attempts if max_attempts is None else max(1, int(max_attempts))
+        now = time.time()
+        with self._lock:
+            entries = self._prune_locked(key, now)
+            if len(entries) >= limit:
+                return False
+            entries.append(now)
+            self._attempts[key] = entries
+            self._evict_if_full_locked(now)
+            return True
+
+    def clear(self, key=None):
+        with self._lock:
+            if key is None:
+                self._attempts.clear()
+            else:
+                self._attempts.pop(key, None)

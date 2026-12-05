@@ -2174,9 +2174,9 @@ def _load_enrolled_agents(conn):
     )
 
 
-def _enroll_request_create(hostname, os_name="linux", arch="x86_64", ip=""):
+def _enroll_request_create(hostname, os_name="linux", arch="x86_64", ip="", max_pending=None):
     return _fleet_enroll.enroll_request_create(
-        _db, _hash_api_key, hostname, os_name=os_name, arch=arch, ip=ip
+        _db, _hash_api_key, hostname, os_name=os_name, arch=arch, ip=ip, max_pending=max_pending
     )
 
 

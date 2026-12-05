@@ -911,6 +911,102 @@ class SecurityHardeningTests(_ApiTestCase):
         self.assertTrue(st_kv.get("agent_id"))
         self.assertTrue(st_kv.get("poll_token"))
 
+    def test_enrollment_rate_limit_and_pending_cap(self):
+        from fleet import http_routes
+
+        def _req_with_cf(method, path, body=None, cf_ip=None):
+            hdrs = {"Accept": "application/json"}
+            data = None
+            if body is not None:
+                hdrs["Content-Type"] = "application/json"
+                data = json.dumps(body).encode()
+            if cf_ip:
+                hdrs["CF-Connecting-IP"] = cf_ip
+            req = Request(f"{self.base_url}{path}", data=data, headers=hdrs, method=method)
+            try:
+                with urlopen(req, timeout=2) as resp:
+                    return resp.status, json.loads(resp.read())
+            except HTTPError as err:
+                raw = err.read()
+                err.close()
+                return err.code, json.loads(raw)
+
+        old_req_limit = os.environ.get("ENROLL_RATE_LIMIT_MAX")
+        old_status_limit = os.environ.get("ENROLL_STATUS_FAIL_RATE_LIMIT")
+        old_max_pending = os.environ.get("ENROLL_MAX_PENDING")
+        created_ids = []
+        try:
+            http_routes._ENROLL_REQUEST_LIMITER.clear()
+            http_routes._ENROLL_STATUS_FAIL_LIMITER.clear()
+            os.environ["ENROLL_RATE_LIMIT_MAX"] = "2"
+            os.environ["ENROLL_STATUS_FAIL_RATE_LIMIT"] = "2"
+            os.environ["ENROLL_MAX_PENDING"] = "50"
+
+            # 1. Rate limit per CF-Connecting-IP pada POST /api/enroll/request
+            st1, d1 = _req_with_cf("POST", "/api/enroll/request", {"hostname": "rl-a1"}, "198.51.100.10")
+            st2, d2 = _req_with_cf("POST", "/api/enroll/request", {"hostname": "rl-a2"}, "198.51.100.10")
+            st3, d3 = _req_with_cf("POST", "/api/enroll/request", {"hostname": "rl-a3"}, "198.51.100.10")
+            self.assertEqual(st1, 201)
+            self.assertEqual(st2, 201)
+            self.assertEqual(st3, 429)
+            self.assertIn("Terlalu banyak", d3.get("error", ""))
+            created_ids.extend([d1["request_id"], d2["request_id"]])
+
+            # IP berbeda tetap diizinkan
+            st_other, d_other = _req_with_cf(
+                "POST", "/api/enroll/request", {"hostname": "rl-b1"}, "198.51.100.11"
+            )
+            self.assertEqual(st_other, 201)
+            created_ids.append(d_other["request_id"])
+
+            # 2. Polling status 200 OK berulang tidak ter-throttle, tetapi gagal 403/404 berulang kena 429
+            for _ in range(4):
+                ok_st, _ = _req_with_cf(
+                    "GET",
+                    f"/api/enroll/status?request_id={d1['request_id']}&claim_secret={d1['claim_secret']}",
+                    cf_ip="198.51.100.10",
+                )
+                self.assertEqual(ok_st, 200)
+
+            bad1, _ = _req_with_cf(
+                "GET", f"/api/enroll/status?request_id={d1['request_id']}&claim_secret=salah", cf_ip="198.51.100.10"
+            )
+            bad2, _ = _req_with_cf(
+                "GET", f"/api/enroll/status?request_id={d1['request_id']}&claim_secret=salah", cf_ip="198.51.100.10"
+            )
+            bad3, _ = _req_with_cf(
+                "GET", f"/api/enroll/status?request_id={d1['request_id']}&claim_secret=salah", cf_ip="198.51.100.10"
+            )
+            self.assertEqual(bad1, 403)
+            self.assertEqual(bad2, 403)
+            self.assertEqual(bad3, 429)
+
+            # 3. Pending cap ENROLL_MAX_PENDING mengembalikan 429 walau dari IP baru
+            cur_pending = len(fleet_monitor._enroll_requests_list(status_filter="pending"))
+            os.environ["ENROLL_MAX_PENDING"] = str(cur_pending)
+            st_cap, d_cap = _req_with_cf(
+                "POST", "/api/enroll/request", {"hostname": "rl-cap"}, "198.51.100.12"
+            )
+            self.assertEqual(st_cap, 429)
+            self.assertIn("penuh", d_cap.get("error", ""))
+        finally:
+            for rid in created_ids:
+                try:
+                    fleet_monitor._enroll_request_reject(rid, rejected_by="test_cleanup")
+                except Exception:
+                    pass
+            http_routes._ENROLL_REQUEST_LIMITER.clear()
+            http_routes._ENROLL_STATUS_FAIL_LIMITER.clear()
+            for k, old in (
+                ("ENROLL_RATE_LIMIT_MAX", old_req_limit),
+                ("ENROLL_STATUS_FAIL_RATE_LIMIT", old_status_limit),
+                ("ENROLL_MAX_PENDING", old_max_pending),
+            ):
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
+
     def test_agent_webhook_relay_auth_and_secret(self):
         from http.server import BaseHTTPRequestHandler
 
