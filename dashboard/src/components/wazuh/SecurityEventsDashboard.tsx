@@ -962,18 +962,20 @@ export function SecurityEventsDashboard({
           <table className="w-full text-left border-collapse text-[12px]">
             <thead>
               <tr className="bg-[#FAFBFD] border-b border-[#D3DAE6] text-[#5A626F] font-semibold select-none">
-                <th className="py-2.5 px-3 w-8"></th>
-                <th className="py-2.5 px-3">Time ↓</th>
-                <th className="py-2.5 px-3">Sumber</th>
-                <th className="py-2.5 px-3">Agent</th>
-                <th className="py-2.5 px-3">Agent name</th>
-                <th className="py-2.5 px-3">Hash (VT)</th>
-                <th className="py-2.5 px-3">Rule</th>
-                <th className="py-2.5 px-3">Description</th>
-                <th className="py-2.5 px-3">Status</th>
-                <th className="py-2.5 px-3 text-center">Level</th>
-                <th className="py-2.5 px-3 text-right">Severity</th>
-                <th className="py-2.5 px-3 text-right">Aksi</th>
+                <th className="py-2.5 px-1.5 w-7"></th>
+                <th className="py-2.5 px-2 whitespace-nowrap">Time ↓</th>
+                <th className="py-2.5 px-2 whitespace-nowrap">Sumber</th>
+                <th className="py-2.5 px-2 whitespace-nowrap">Agent</th>
+                <th className="py-2.5 px-2 whitespace-nowrap">Agent name</th>
+                <th className="py-2.5 px-2 whitespace-nowrap">Hash (VT)</th>
+                <th className="py-2.5 px-2 whitespace-nowrap">Rule</th>
+                <th className="py-2.5 px-2">Description</th>
+                <th className="py-2.5 px-2 whitespace-nowrap">Status</th>
+                <th className="py-2.5 px-2 text-center whitespace-nowrap">Level</th>
+                <th className="py-2.5 px-2 text-right whitespace-nowrap">Severity</th>
+                <th className="py-2.5 px-2.5 text-right whitespace-nowrap sticky right-0 bg-[#FAFBFD] border-l border-[#EBEFF5]">
+                  Aksi
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EBEFF5]">
@@ -1016,8 +1018,8 @@ export function SecurityEventsDashboard({
                 const mitre = getMitreBadge(row.ruleId, row.description);
                 return (
                   <React.Fragment key={row.id}>
-                    <tr className="hover:bg-[#FAFBFD] transition-colors">
-                      <td className="py-2 px-3 text-center">
+                    <tr className="group hover:bg-[#FAFBFD] transition-colors">
+                      <td className="py-2 px-1.5 text-center">
                         <button
                           type="button"
                           aria-label={isExpanded ? 'Tutup detail alert' : 'Buka detail alert'}
@@ -1031,11 +1033,11 @@ export function SecurityEventsDashboard({
                           )}
                         </button>
                       </td>
-                      <td className="py-2 px-3 text-[#5A626F] whitespace-nowrap">{row.time}</td>
-                      <td className="py-2 px-3 text-[11px] font-medium text-[#5A626F] whitespace-nowrap">
+                      <td className="py-2 px-2 text-[#5A626F] whitespace-nowrap">{row.time}</td>
+                      <td className="py-2 px-2 text-[11px] font-medium text-[#5A626F] whitespace-nowrap">
                         {row.source === 'wazuh' ? (isNativeCore ? 'Indexer' : 'Wazuh') : 'SOAR'}
                       </td>
-                      <td className="py-2 px-3 font-medium">
+                      <td className="py-2 px-2 font-medium whitespace-nowrap">
                         <button
                           onClick={() => onSelectAgent?.(row.agentId)}
                           className="text-[#006BB4] hover:underline"
@@ -1043,10 +1045,12 @@ export function SecurityEventsDashboard({
                           {row.agentId}
                         </button>
                       </td>
-                      <td className="py-2 px-3 text-[#1A1C21] font-medium whitespace-nowrap">
-                        {row.agentName}
+                      <td className="py-2 px-2 text-[#1A1C21] font-medium max-w-[120px]">
+                        <span className="block truncate" title={row.agentName}>
+                          {row.agentName}
+                        </span>
                       </td>
-                      <td className="py-2 px-3 text-[#006BB4] font-mono text-[12px]">
+                      <td className="py-2 px-2 text-[#006BB4] font-mono text-[12px] whitespace-nowrap">
                         {row.hash ? (
                           <a
                             href={`https://www.virustotal.com/gui/file/${row.hash}`}
@@ -1055,13 +1059,13 @@ export function SecurityEventsDashboard({
                             className="hover:underline"
                             title={row.hash}
                           >
-                            {row.hash.slice(0, 16)}...
+                            {row.hash.slice(0, 10)}...
                           </a>
                         ) : (
                           '-'
                         )}
                       </td>
-                      <td className="py-2 px-3 font-mono text-[11px] font-semibold text-[#5A626F] whitespace-nowrap">
+                      <td className="py-2 px-2 font-mono text-[11px] font-semibold text-[#5A626F] whitespace-nowrap">
                         <span
                           title={
                             mitre
@@ -1072,12 +1076,12 @@ export function SecurityEventsDashboard({
                           {mitre ? mitre.id : row.ruleId || '-'}
                         </span>
                       </td>
-                      <td className="py-2 px-3 text-[#1A1C21] max-w-md">
+                      <td className="py-2 px-2 text-[#1A1C21] max-w-[200px] xl:max-w-[260px] 2xl:max-w-[340px]">
                         <span className="block truncate" title={row.description}>
                           {row.description}
                         </span>
                       </td>
-                      <td className="py-2 px-3 whitespace-nowrap">
+                      <td className="py-2 px-2 whitespace-nowrap">
                         <span
                           className={`text-[11px] uppercase ${
                             row.triageStatus === 'contained' || row.triageStatus === 'resolved'
@@ -1092,7 +1096,7 @@ export function SecurityEventsDashboard({
                           {(row.triageStatus || 'new').replace('_', ' ')}
                         </span>
                       </td>
-                      <td className="py-2 px-3 text-center">
+                      <td className="py-2 px-2 text-center">
                         <span
                           className={`text-[12px] font-semibold tabular-nums ${
                             row.level >= 12
@@ -1105,10 +1109,10 @@ export function SecurityEventsDashboard({
                           {row.level}
                         </span>
                       </td>
-                      <td className="py-2 px-3 text-right font-medium text-[#5A626F]">
+                      <td className="py-2 px-2 text-right font-medium text-[#5A626F] whitespace-nowrap">
                         {row.severity}
                       </td>
-                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                      <td className="py-2 px-2.5 text-right whitespace-nowrap sticky right-0 bg-white group-hover:bg-[#FAFBFD] border-l border-[#EBEFF5]">
                         {(() => {
                           const st = arState[row.id];
                           const dom = row.rawUrl ? domainOf(row.rawUrl) : '';
