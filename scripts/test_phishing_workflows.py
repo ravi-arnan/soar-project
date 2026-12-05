@@ -208,6 +208,12 @@ class PhishingWorkflowTests(unittest.TestCase):
         self.assertEqual(cache_conns[0], [])
         self.assertEqual(cache_conns[1][0]["node"], "GSB Lookup")
 
+        # Log ke Fleet must only fire on non-benign threats (Cek Ancaman TRUE branch)
+        rangkum_targets = [c["node"] for c in self.phish["connections"]["Rangkum Phishing"]["main"][0]]
+        self.assertEqual(rangkum_targets, ["Cek Ancaman"])
+        threat_targets = [c["node"] for c in self.phish["connections"]["Cek Ancaman"]["main"][0]]
+        self.assertIn("Log ke Fleet", threat_targets)
+
         # Orphan VT nodes removed, dynamic AI Generate & Catat Keputusan Tertunda wired
         names = {n["name"] for n in self.phish["nodes"]}
         self.assertNotIn("Submit URL VirusTotal", names)

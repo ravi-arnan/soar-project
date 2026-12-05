@@ -22,8 +22,8 @@ struct Args {
     #[arg(long, default_value = "http://127.0.0.1:5678/webhook/wazuh-alert")]
     webhook: String,
 
-    /// Webhook n8n Deteksi Phishing (sensor URL dari file .url/.html).
-    #[arg(long, default_value = "http://127.0.0.1:5678/webhook/wazuh-phishing")]
+    /// Webhook n8n Deteksi Phishing (kosong = diturunkan otomatis dari --webhook).
+    #[arg(long, default_value = "")]
     phishing_webhook: String,
 
     /// Shared secret opsional untuk header X-SOAR-Webhook-Secret ke n8n (fallback env N8N_WEBHOOK_SECRET).
@@ -993,6 +993,21 @@ fn init_pqc_tls_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
+fn resolve_phishing_webhook(webhook: &str, explicit: &str) -> String {
+    let exp = explicit.trim();
+    if !exp.is_empty() {
+        return exp.to_string();
+    }
+    let wh = webhook.trim().trim_end_matches('/');
+    if let Some(prefix) = wh.strip_suffix("/webhook/wazuh-alert") {
+        return format!("{prefix}/webhook/wazuh-phishing");
+    }
+    if let Some(prefix) = wh.strip_suffix("/api/agent/webhook/alert") {
+        return format!("{prefix}/api/agent/webhook/phishing");
+    }
+    "http://127.0.0.1:5678/webhook/wazuh-phishing".to_string()
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     init_pqc_tls_provider();
@@ -1005,6 +1020,7 @@ async fn main() -> Result<()> {
     if args.webhook_secret.is_empty() {
         args.webhook_secret = std::env::var("N8N_WEBHOOK_SECRET").unwrap_or_default();
     }
+    args.phishing_webhook = resolve_phishing_webhook(&args.webhook, &args.phishing_webhook);
 
     // Watch paths default lintas-OS: USERPROFILE pada Windows, HOME pada Unix,
     // plus enumerasi user directories (/home/*, /Users/*, C:\Users\*) saat jalan sebagai service root/SYSTEM.
@@ -1039,7 +1055,7 @@ async fn main() -> Result<()> {
         anyhow::bail!("tidak ada watch path yang ada: {:?}", args.watch);
     }
 
-    info!(?watch_paths, webhook = %args.webhook, agent = %args.agent_name, "soar-agent Rust start");
+    info!(?watch_paths, webhook = %args.webhook, phishing_webhook = %args.phishing_webhook, agent = %args.agent_name, "soar-agent Rust start");
 
     // Debounce: jangan kirim dua kali untuk file yang sama dalam 2 detik (FIM delete loop)
     // ponytail: HashMap ini tidak pernah di-evict; saat event storm (watch
@@ -2991,5 +3007,24 @@ mod tests {
             None
         );
         assert_eq!(parse_phishing_log_line("plain log line without url"), None);
+    }
+
+    #[test]
+    fn resolve_phishing_webhook_derives_from_webhook_or_uses_explicit() {
+        assert_eq!(
+            resolve_phishing_webhook("http://100.73.91.17:5678/webhook/wazuh-alert", ""),
+            "http://100.73.91.17:5678/webhook/wazuh-phishing"
+        );
+        assert_eq!(
+            resolve_phishing_webhook("https://soar.example.com/api/agent/webhook/alert", ""),
+            "https://soar.example.com/api/agent/webhook/phishing"
+        );
+        assert_eq!(
+            resolve_phishing_webhook(
+                "http://100.73.91.17:5678/webhook/wazuh-alert",
+                "http://custom:5678/webhook/phishing"
+            ),
+            "http://custom:5678/webhook/phishing"
+        );
     }
 }

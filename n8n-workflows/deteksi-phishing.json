@@ -662,6 +662,11 @@
             "node": "Auto Block?",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "Log ke Fleet",
+            "type": "main",
+            "index": 0
           }
         ],
         [
@@ -727,11 +732,6 @@
         [
           {
             "node": "Cek Ancaman",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Log ke Fleet",
             "type": "main",
             "index": 0
           }

@@ -46,6 +46,7 @@ let
   args = [
     "${soar-agent}/bin/soar-agent"
     "--webhook" "http://${cfg.server}:${toString cfg.n8nPort}/webhook/wazuh-alert"
+    "--phishing-webhook" "http://${cfg.server}:${toString cfg.n8nPort}/webhook/wazuh-phishing"
     "--agent-id" cfg.agentId
     "--agent-name" cfg.agentName
     "--fleet-url" "http://${cfg.server}:${toString cfg.fleetPort}/api/heartbeat"

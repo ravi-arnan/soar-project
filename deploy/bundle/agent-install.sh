@@ -81,6 +81,7 @@ printf '%s\n' "$POLL_TOKEN" > /etc/soar-agent/fleet.token
 printf 'SOAR_FLEET_POLL_TOKEN_FILE=/etc/soar-agent/fleet.token\n' > /etc/soar-agent/fleet.env
 chmod 600 /etc/soar-agent/fleet.token /etc/soar-agent/fleet.env
 ARGS="--webhook http://${SERVER}:5678/webhook/wazuh-alert"
+ARGS+=" --phishing-webhook http://${SERVER}:5678/webhook/wazuh-phishing"
 ARGS+=" --agent-id ${AGENT_ID} --agent-name ${AGENT_NAME}"
 ARGS+=" --fleet-url http://${SERVER}:8080/api/heartbeat"
 [ -n "$WATCH" ] && ARGS+=" --watch ${WATCH}"
