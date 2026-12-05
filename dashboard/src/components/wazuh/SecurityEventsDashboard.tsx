@@ -970,7 +970,7 @@ export function SecurityEventsDashboard({
                 <th className="py-2.5 px-3">Hash (VT)</th>
                 <th className="py-2.5 px-3">Description</th>
                 <th className="py-2.5 px-3 text-center">Level</th>
-                <th className="py-2.5 px-3 text-right">Rule ID</th>
+                <th className="py-2.5 px-3 text-right">Severity</th>
                 <th className="py-2.5 px-3 text-right">Aksi</th>
               </tr>
             </thead>
@@ -1099,7 +1099,7 @@ export function SecurityEventsDashboard({
                         </span>
                       </td>
                       <td className="py-2 px-3 text-right font-medium text-[#5A626F]">
-                        {row.ruleId}
+                        {row.severity}
                       </td>
                       <td className="py-2 px-3 text-right whitespace-nowrap">
                         {(() => {
