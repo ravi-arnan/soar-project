@@ -58,28 +58,28 @@ function getMitreBadge(ruleId: string, description: string) {
   const d = description.toLowerCase();
   const r = ruleId.toLowerCase();
   if (r === '100004' || d.includes('ransomware') || d.includes('canary')) {
-    return { id: 'T1486', name: 'Ransomware', bg: 'bg-[#FDE8E8]', text: 'text-[#BD271E]' };
+    return { id: 'T1486', name: 'Ransomware' };
   }
   if (r === '100003' || r === '100005' || d.includes('double extension') || d.includes('masquerading')) {
-    return { id: 'T1036.007', name: 'Masquerading', bg: 'bg-[#FEF3C7]', text: 'text-[#B45309]' };
+    return { id: 'T1036.007', name: 'Masquerading' };
   }
   if (r === '100002' || r === '100001' || d.includes('phishing')) {
-    return { id: 'T1566.002', name: 'Phishing', bg: 'bg-[#EBF5FB]', text: 'text-[#006BB4]' };
+    return { id: 'T1566.002', name: 'Phishing' };
   }
   if (r === '110039' || r === '110040' || d.includes('shadow') || d.includes('recovery')) {
-    return { id: 'T1490', name: 'Inhibit Recovery', bg: 'bg-[#FDE8E8]', text: 'text-[#BD271E]' };
+    return { id: 'T1490', name: 'Inhibit Recovery' };
   }
   if (r === '110041' || r === '110042' || d.includes('currentversion\\run') || d.includes('autostart')) {
-    return { id: 'T1547.001', name: 'Persistence', bg: 'bg-[#FEF3C7]', text: 'text-[#B45309]' };
+    return { id: 'T1547.001', name: 'Persistence' };
   }
   if (r === '110043' || r === '110044' || d.includes('schtasks')) {
-    return { id: 'T1053.005', name: 'Scheduled Task', bg: 'bg-[#FEF3C7]', text: 'text-[#B45309]' };
+    return { id: 'T1053.005', name: 'Scheduled Task' };
   }
   if (r.startsWith('1100') || d.includes('powershell') || d.includes('lolbin') || d.includes('cmd.exe')) {
-    return { id: 'T1059.001', name: 'Command & Script', bg: 'bg-[#F3E8FF]', text: 'text-[#7E22CE]' };
+    return { id: 'T1059.001', name: 'Command & Script' };
   }
   if (r === '550' || r === '554' || d.includes('syscheck') || d.includes('file added') || d.includes('checksum')) {
-    return { id: 'T1565.001', name: 'FIM / File Mod', bg: 'bg-[#F1F5F9]', text: 'text-[#475569]' };
+    return { id: 'T1565.001', name: 'FIM / File Mod' };
   }
   return null;
 }
@@ -1030,16 +1030,8 @@ export function SecurityEventsDashboard({
                         </button>
                       </td>
                       <td className="py-2 px-3 text-[#5A626F] whitespace-nowrap">{row.time}</td>
-                      <td className="py-2 px-3">
-                        <span
-                          className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                            row.source === 'wazuh'
-                              ? 'bg-[#F0F4F8] text-[#5A626F]'
-                              : 'bg-[#EBF5FB] text-[#006BB4]'
-                          }`}
-                        >
-                          {row.source === 'wazuh' ? (isNativeCore ? 'Indexer' : 'Wazuh') : 'SOAR'}
-                        </span>
+                      <td className="py-2 px-3 text-[11px] font-medium text-[#5A626F] whitespace-nowrap">
+                        {row.source === 'wazuh' ? (isNativeCore ? 'Indexer' : 'Wazuh') : 'SOAR'}
                       </td>
                       <td className="py-2 px-3 font-medium">
                         <button
@@ -1071,7 +1063,7 @@ export function SecurityEventsDashboard({
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {mitre && (
                             <span
-                              className={`inline-flex shrink-0 items-center px-1.5 py-0.5 rounded text-[10px] font-semibold font-mono ${mitre.bg} ${mitre.text}`}
+                              className="shrink-0 font-mono text-[11px] font-semibold text-[#5A626F]"
                               title={`${mitre.id} - ${mitre.name}`}
                             >
                               {mitre.id}
@@ -1095,12 +1087,12 @@ export function SecurityEventsDashboard({
                       </td>
                       <td className="py-2 px-3 text-center">
                         <span
-                          className={`inline-block px-1.5 py-0.5 rounded text-[11px] font-semibold ${
+                          className={`text-[12px] font-semibold tabular-nums ${
                             row.level >= 12
-                              ? 'bg-[#FDE8E8] text-[#BD271E]'
+                              ? 'text-[#BD271E]'
                               : row.level >= 7
-                              ? 'bg-[#FEF08A] text-[#854D0E]'
-                              : 'bg-[#EBF5FB] text-[#006BB4]'
+                              ? 'text-[#B45309]'
+                              : 'text-[#006BB4]'
                           }`}
                         >
                           {row.level}
@@ -1128,9 +1120,10 @@ export function SecurityEventsDashboard({
                                       queueCommand(row.id, row.agentId, 'quarantine', row.rawPath)
                                     }
                                     title={`Karantina ${row.rawPath} di agent ${row.agentId}`}
-                                    className="text-[11px] font-medium text-[#BD271E] border border-[#F5C2C0] bg-[#FDF3F2] hover:bg-[#FDE8E8] px-1.5 py-0.5 rounded disabled:opacity-50"
+                                    aria-label={`Karantina ${row.rawPath} di agent ${row.agentId}`}
+                                    className="w-7 h-7 inline-flex items-center justify-center border border-[#D3DAE6] rounded-[4px] bg-white hover:bg-[#FDECEB] text-[#BD271E] transition-colors cursor-pointer disabled:opacity-50"
                                   >
-                                    Karantina
+                                    <WuiIcon type="lock" size="s" />
                                   </button>
                                   <button
                                     type="button"
@@ -1139,9 +1132,10 @@ export function SecurityEventsDashboard({
                                       queueCommand(row.id, row.agentId, 'restore', row.rawPath)
                                     }
                                     title={`Pulihkan ${row.rawPath} dari karantina di agent ${row.agentId}`}
-                                    className="text-[11px] font-medium text-[#006BB4] border border-[#B8D5E5] bg-[#F0F7FC] hover:bg-[#E1EFF8] px-1.5 py-0.5 rounded disabled:opacity-50"
+                                    aria-label={`Pulihkan ${row.rawPath} dari karantina di agent ${row.agentId}`}
+                                    className="w-7 h-7 inline-flex items-center justify-center border border-[#D3DAE6] rounded-[4px] bg-white hover:bg-[#EBF5FB] text-[#006BB4] transition-colors cursor-pointer disabled:opacity-50"
                                   >
-                                    Pulihkan
+                                    <WuiIcon type="refresh" size="s" />
                                   </button>
                                 </>
                               )}
@@ -1194,7 +1188,7 @@ export function SecurityEventsDashboard({
                                   level: {row.level}
                                 </span>
                                 {mitre && (
-                                  <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${mitre.bg} ${mitre.text}`}>
+                                  <span className="px-1.5 py-0.5 rounded border border-[#D3DAE6] bg-[#FAFBFD] font-mono text-[10px] font-semibold text-[#5A626F]">
                                     {mitre.id} · {mitre.name}
                                   </span>
                                 )}
