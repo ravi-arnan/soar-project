@@ -429,6 +429,73 @@ def bench_mttr_phishing(n, delay):
     return {"mode": "mttr_phishing", "stats": st, "runs": results}
 
 
+def bench_mttr_phishing_e2e(n, delay, timeout=120):
+    """Ukur MTTR phishing end-to-end: injeksi URL -> GSB/URLScan -> verdict
+    tercatat di fleet-monitor /api/events (node Log ke Fleet).
+    """
+    print(f"[mttr-phishing-e2e] N={n}, delay={delay}s antar-run", file=sys.stderr)
+    base_url = os.getenv(
+        "BENCH_PHISH_URL", "https://testsafebrowsing.appspot.com/s/phishing.html"
+    )
+    sep = "&" if "?" in base_url else "?"
+    samples_sec = []
+    results = []
+    tag = "pe" + "".join(random.choices(string.ascii_lowercase + string.digits, k=4))
+
+    for i in range(n):
+        url = f"{base_url}{sep}bench={tag}-{i:03d}"
+        payload = fake_phishing_alert(url, srcip=f"10.0.{i // 256}.{i % 256}")
+
+        t0 = time.monotonic()
+        http_post(N8N_WEBHOOK_PHISHING, payload)
+        elapsed = None
+        matched_ev = None
+        deadline = t0 + timeout
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            data = http_get(FLEET_EVENTS_URL)
+            evs = data.get("events", data) if isinstance(data, dict) else data
+            if isinstance(evs, list):
+                matched_ev = next(
+                    (e for e in evs if isinstance(e, dict) and e.get("url") == url),
+                    None,
+                )
+                if matched_ev is not None:
+                    elapsed = time.monotonic() - t0
+                    break
+        if elapsed is None:
+            elapsed = timeout
+            status = "timeout"
+        else:
+            status = str(matched_ev.get("status") or "logged")
+            samples_sec.append(elapsed)
+
+        results.append(
+            {
+                "run": i + 1,
+                "url": url,
+                "elapsed_sec": round(elapsed, 3),
+                "status": status,
+                "verdict": (matched_ev or {}).get("verdict"),
+                "severity": (matched_ev or {}).get("severity"),
+                "timestamp": ts_now(),
+            }
+        )
+        print(
+            f"  [{i + 1:3d}/{n}] {elapsed:.2f}s  {status}  verdict={(matched_ev or {}).get('verdict')}  {url[:55]}",
+            file=sys.stderr,
+        )
+
+        if i < n - 1:
+            time.sleep(delay)
+
+    st = stats_summary(samples_sec, "MTTR Phishing E2E (injeksi -> fleet-log)")
+    st["unit"] = "detik"
+    st["timeouts"] = n - len(samples_sec)
+    print_table(st, "detik")
+    return {"mode": "mttr_phishing_e2e", "stats": st, "runs": results}
+
+
 # ─── Mode: Load Test ───────────────────────────────────────────────────
 
 
@@ -933,6 +1000,7 @@ def main():
             "mttr-malware",
             "mttr-fleet",
             "mttr-phishing",
+            "mttr-phishing-e2e",
             "mttr-hitl",
             "load",
             "vt-cold",
@@ -964,6 +1032,8 @@ def main():
         result = bench_mttr_fleet(args.n, args.delay)
     elif args.mode == "mttr-phishing":
         result = bench_mttr_phishing(args.n, args.delay)
+    elif args.mode == "mttr-phishing-e2e":
+        result = bench_mttr_phishing_e2e(args.n, args.delay)
     elif args.mode == "mttr-hitl":
         result = bench_mttr_hitl(args.n, args.delay)
     elif args.mode == "load":
