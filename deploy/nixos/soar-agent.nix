@@ -32,6 +32,8 @@ let
     src = cfg.packageSource;
     cargoLock.lockFile = cfg.packageSource + "/Cargo.lock";
     nativeBuildInputs = [ pkgs.pkg-config ];
+    # cargoUseSystemLibs memaksa AWS_LC_SYS_USE_SYSTEM=1; kompilasi aws-lc-sys dari vendor Cargo.lock.
+    dontCargoUseSystemLibs = true;
     # butuh network untuk test integrasi; binernya sendiri tidak butuh test.
     doCheck = false;
     meta = {
