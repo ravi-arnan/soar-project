@@ -852,8 +852,15 @@ async fn send_command_ack(
     .await;
 }
 
+fn init_pqc_tls_provider() {
+    // Gunakan aws-lc-rs sebagai crypto provider rustls (mendukung hybrid PQC X25519MLKEM768).
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    init_pqc_tls_provider();
+
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
@@ -2728,5 +2735,29 @@ mod tests {
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].original, "/home/ravi/Downloads/malware.bin");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pqc_tls_provider_prefers_x25519_mlkem768() {
+        init_pqc_tls_provider();
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .expect("default crypto provider harus terpasang oleh init_pqc_tls_provider");
+        assert!(
+            !provider.kx_groups.is_empty(),
+            "kx_groups tidak boleh kosong"
+        );
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768,
+            "hybrid PQC X25519MLKEM768 harus menjadi key exchange prioritas pertama"
+        );
+        assert!(
+            provider
+                .kx_groups
+                .iter()
+                .any(|g| g.name() == rustls::NamedGroup::X25519),
+            "fallback klasik X25519 harus tetap tersedia"
+        );
+        assert!(reqwest::Client::builder().build().is_ok());
     }
 }

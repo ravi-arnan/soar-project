@@ -1,6 +1,6 @@
 # soar-agent (Rust)
 
-Agen ringan SOAR alternatif Wazuh Agent. 1 binary **5.3 MB** (stripped, GNU) RSS 5.2 MB, watch file, hitung hash, POST ke n8n. Untuk 100 workstation: scp + systemd, tanpa enroll/key/manager.
+Agen ringan SOAR alternatif Wazuh Agent. 1 binary **6.2 MB** (stripped, GNU, dengan hybrid PQC `X25519MLKEM768` via `aws-lc-rs`) RSS 5.2 MB, watch file, hitung hash, POST ke n8n. Untuk 100 workstation: scp + systemd, tanpa enroll/key/manager.
 
 ## Install via package manager (.deb)
 
@@ -38,8 +38,9 @@ Catatan toolchain (kejadian 14 Sep, jangan diulang):
   (rustup stable; cargo distro 1.85 terlalu tua untuk Cargo.lock).
 - Cross `.exe` Windows hanya bisa via rustup stable + target
   `x86_64-pc-windows-gnu` + linker mingw (`...-w64-mingw32-gcc`) +
-  `RUSTFLAGS="-L <nixpkgs pkgsCross.mingwW64.windows.pthreads>/lib"`
-  (mingw-w64 ≥ 12 tidak bundle `libpthread.a`, rust butuh `-l:libpthread.a`).
+  `RUSTFLAGS="-L <nixpkgs pkgsCross.mingwW64.windows.pthreads>/lib"` +
+  `CFLAGS_x86_64_pc_windows_gnu="-I <nixpkgs pkgsCross.mingwW64.windows.pthreads>/include"`
+  (mingw-w64 ≥ 12 tidak bundle `libpthread.a`, dan `aws-lc-sys` butuh `<sched.h>` dari pthreads headers).
 - Lihat `deploy/rebuild-agent-binaries.sh` (urutan build + deploy lengkap).
 
 ## Jalankan

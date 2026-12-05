@@ -59,8 +59,12 @@ if [ "$WITH_WINDOWS" = "1" ]; then
   # ponytail: rust >= 1.83 link -l:libpthread.a; mingw-w64 >= 12 tidak bundle
   # winpthreads -> tambah -L dari nixpkgs pkgsCross.mingwW64.windows.pthreads.
   # (Di nixbox path-nya di bawah; di Debian apt mingw sudah include pthread.)
-  for p in /nix/store/*mingw_w64-pthreads-*/lib; do
-    [ -f "$p/libpthread.a" ] && export RUSTFLAGS="-L $p" && break
+  for p in /nix/store/*mingw_w64-pthreads-*; do
+    if [ -f "$p/lib/libpthread.a" ]; then
+      export RUSTFLAGS="-L $p/lib"
+      [ -f "$p/include/sched.h" ] && export CFLAGS_x86_64_pc_windows_gnu="-I $p/include"
+      break
+    fi
   done
   rustup run stable cargo build --release --target x86_64-pc-windows-gnu --manifest-path "$PWD/Cargo.toml"
   EXE="target/x86_64-pc-windows-gnu/release/soar-agent.exe"
