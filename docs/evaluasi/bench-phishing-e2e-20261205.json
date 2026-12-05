@@ -1,0 +1,128 @@
+{
+  "mode": "mttr_phishing_e2e",
+  "stats": {
+    "label": "MTTR Phishing E2E (injeksi -> fleet-log)",
+    "n": 10,
+    "mean": 10.25,
+    "median": 9.87,
+    "min": 8.98,
+    "max": 12.67,
+    "stdev": 1.1,
+    "p95": 12.67,
+    "p99": 12.67,
+    "samples": [
+      8.975328755012015,
+      9.552553379005985,
+      9.581237366015557,
+      9.59363780199783,
+      9.615174204984214,
+      10.122373724996578,
+      10.16528155998094,
+      11.123962510988349,
+      11.143931258004159,
+      12.666814795986284
+    ],
+    "unit": "detik",
+    "timeouts": 0
+  },
+  "runs": [
+    {
+      "run": 1,
+      "url": "https://testsafebrowsing.appspot.com/s/phishing.html",
+      "elapsed_sec": 11.144,
+      "status": "blocked",
+      "verdict": "malicious",
+      "severity": "HIGH",
+      "timestamp": "2026-12-05T14:29:28.662759+00:00"
+    },
+    {
+      "run": 2,
+      "url": "https://testsafebrowsing.appspot.com/s/phishing.html",
+      "elapsed_sec": 10.165,
+      "status": "blocked",
+      "verdict": "malicious",
+      "severity": "HIGH",
+      "timestamp": "2026-12-05T14:29:40.828669+00:00"
+    },
+    {
+      "run": 3,
+      "url": "https://testsafebrowsing.appspot.com/s/phishing.html",
+      "elapsed_sec": 9.615,
+      "status": "blocked",
+      "verdict": "malicious",
+      "severity": "HIGH",
+      "timestamp": "2026-12-05T14:29:52.444465+00:00"
+    },
+    {
+      "run": 4,
+      "url": "https://testsafebrowsing.appspot.com/s/phishing.html",
+      "elapsed_sec": 9.581,
+      "status": "blocked",
+      "verdict": "malicious",
+      "severity": "HIGH",
+      "timestamp": "2026-12-05T14:30:04.026158+00:00"
+    },
+    {
+      "run": 5,
+      "url": "https://testsafebrowsing.appspot.com/s/phishing.html",
+      "elapsed_sec": 10.122,
+      "status": "blocked",
+      "verdict": "malicious",
+      "severity": "HIGH",
+      "timestamp": "2026-12-05T14:30:16.149029+00:00"
+    },
+    {
+      "run": 6,
+      "url": "https://testsafebrowsing.appspot.com/s/phishing.html",
+      "elapsed_sec": 11.124,
+      "status": "blocked",
+      "verdict": "malicious",
+      "severity": "HIGH",
+      "timestamp": "2026-12-05T14:30:29.273471+00:00"
+    },
+    {
+      "run": 7,
+      "url": "https://testsafebrowsing.appspot.com/s/phishing.html",
+      "elapsed_sec": 8.975,
+      "status": "blocked",
+      "verdict": "malicious",
+      "severity": "HIGH",
+      "timestamp": "2026-12-05T14:30:40.249270+00:00"
+    },
+    {
+      "run": 8,
+      "url": "https://testsafebrowsing.appspot.com/s/phishing.html",
+      "elapsed_sec": 12.667,
+      "status": "blocked",
+      "verdict": "malicious",
+      "severity": "HIGH",
+      "timestamp": "2026-12-05T14:30:54.916622+00:00"
+    },
+    {
+      "run": 9,
+      "url": "https://testsafebrowsing.appspot.com/s/phishing.html",
+      "elapsed_sec": 9.594,
+      "status": "blocked",
+      "verdict": "malicious",
+      "severity": "HIGH",
+      "timestamp": "2026-12-05T14:31:06.510541+00:00"
+    },
+    {
+      "run": 10,
+      "url": "https://testsafebrowsing.appspot.com/s/phishing.html",
+      "elapsed_sec": 9.553,
+      "status": "blocked",
+      "verdict": "malicious",
+      "severity": "HIGH",
+      "timestamp": "2026-12-05T14:31:18.063764+00:00"
+    }
+  ],
+  "metadata": {
+    "timestamp": "2026-12-05T14:31:18.066634+00:00",
+    "mode": "mttr-phishing-e2e",
+    "n": 10,
+    "agent": "bench-workstation",
+    "n8n_webhook_malware": "http://localhost:5678/webhook/wazuh-alert",
+    "n8n_webhook_phishing": "http://localhost:5678/webhook/wazuh-phishing"
+  }
+}

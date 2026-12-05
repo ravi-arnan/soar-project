@@ -361,3 +361,34 @@ Pengujian non-destruktif dieksekusi langsung di `ravi-debian` menggunakan `scrip
 
 Detail data pengujian mentah: `docs/evaluasi/bench-native-core-20261203.json`
 
+## 15. Evaluasi Pipeline Phishing End-to-End & HITL Sinkhole (2026-12-05)
+
+Setelah perbaikan workflow `Deteksi Phishing`, `Proaktif Phishing (URLhaus)`, `Telegram Callback Handler`, dukungan aksi HITL `sinkhole` pada `alert-log` + `fleet-monitor`, serta sinkronisasi ulang credential `GSB Query Auth`, dilakukan verifikasi live end-to-end pada `ravi-debian` (agent `010`, mode Native Rust Core `WAZUH_ENABLED=false`) beserta benchmark `scripts/benchmark-soar.py --mode mttr-phishing-e2e --n 10 --delay 2`.
+
+### 15.1 Verifikasi Fungsional End-to-End (Agent `010` `ravi-debian`)
+
+1. **Jalur File-Drop `.eml` & HITL Sinkhole**:
+   - File `.eml` berisi URL baru (`https://e2e-hitl-1796480613.invalid/login`) didrop ke `~/Downloads` -> `soar-agent` mengekstrak URL dan mengirim rule `100002` -> n8n memproses GSB + URLScan (35 dtk) -> tercatat sebagai `UNVERIFIED` (`verdict=unverified`) di `fleet-monitor` serta terdaftar di `alert-log` (`/decision/pending`, `action_kind=sinkhole`).
+   - Penyelesaian HITL (`POST /api/hitl/resolve` dengan `action=sinkhole`) mengantrekan command ke `rust_command_queue` dan `soar-agent` menulis entri sinkhole (`0.0.0.0 <domain> # soar-sinkhole` dan `0.0.0.0 www.<domain> # soar-sinkhole`) ke `/etc/hosts`, lalu dibersihkan ulang via `unsinkhole`.
+2. **Jalur File-Drop `.url` & Auto-Block**:
+   - File `.url` (`https://testsafebrowsing.appspot.com/s/phishing.html?e2e=...`) memicu `verdict=malicious`, `severity=HIGH`, `status=blocked` dan langsung mengeksekusi command `sinkhole` pada agent `010` hingga berstatus `succeeded`.
+3. **Sensor Log Eksternal (`--phishing-log`)**:
+   - `soar-agent` kini mendukung tail incremental `--phishing-log` untuk baris JSON (`event_type: phishing_url`) maupun log akses proxy Squid, serta ekstraksi URL dari file drop `.eml` dan `.svg` (selain `.url`, `.desktop`, `.webloc`, `.html`, `.htm`).
+
+### 15.2 Benchmark Latensi End-to-End Pipeline Phishing (GSB Fast-Path, `N=10`)
+
+Pengukuran dilakukan langsung terhadap stack live `ravi-debian` (`N8N_WEBHOOK_PHISHING` -> `GSB Lookup` -> `Rangkum Phishing` -> `Log ke Fleet` di `fleet-monitor /api/events`) dengan URL uji GSB `https://testsafebrowsing.appspot.com/s/phishing.html` (`10/10` sukses `status=blocked`, `verdict=malicious`, `severity=HIGH`, `0` timeout):
+
+| Statistik | Nilai (`N=10`) |
+|---|---|
+| **Rata-rata** | **10,25 detik** |
+| Median | 9,87 detik |
+| Min - Maks | 8,98 - 12,67 detik |
+| Std. deviasi | ± 1,10 detik |
+| P95 / P99 | 12,67 detik |
+| Timeout (>120 dtk) | 0 / 10 |
+
+**Catatan:** Latensi ~10 dtk tersebut mencakup roundtrip webhook n8n, `/api/seen` dedup cache, panggilan live Google Safe Browsing API, cabang parallel AI (`experiential:gpt-6-luna:free`) / logging, hingga event tercatat dan ter-sync sebagai `triage_status=contained` di `fleet-monitor`.
+
+Detail data pengujian mentah: `docs/evaluasi/bench-phishing-e2e-20261205.json`
+

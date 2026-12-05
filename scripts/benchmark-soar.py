@@ -434,17 +434,16 @@ def bench_mttr_phishing_e2e(n, delay, timeout=120):
     tercatat di fleet-monitor /api/events (node Log ke Fleet).
     """
     print(f"[mttr-phishing-e2e] N={n}, delay={delay}s antar-run", file=sys.stderr)
-    base_url = os.getenv(
+    url = os.getenv(
         "BENCH_PHISH_URL", "https://testsafebrowsing.appspot.com/s/phishing.html"
     )
-    sep = "&" if "?" in base_url else "?"
     samples_sec = []
     results = []
-    tag = "pe" + "".join(random.choices(string.ascii_lowercase + string.digits, k=4))
+    tag = "".join(random.choices(string.ascii_lowercase + string.digits, k=4))
 
     for i in range(n):
-        url = f"{base_url}{sep}bench={tag}-{i:03d}"
-        payload = fake_phishing_alert(url, srcip=f"10.0.{i // 256}.{i % 256}")
+        run_aid = f"b{tag}{i:02d}"
+        payload = fake_phishing_alert(url, srcip=f"10.0.{i // 256}.{i % 256}", agent_id=run_aid)
 
         t0 = time.monotonic()
         http_post(N8N_WEBHOOK_PHISHING, payload)
@@ -457,7 +456,13 @@ def bench_mttr_phishing_e2e(n, delay, timeout=120):
             evs = data.get("events", data) if isinstance(data, dict) else data
             if isinstance(evs, list):
                 matched_ev = next(
-                    (e for e in evs if isinstance(e, dict) and e.get("url") == url),
+                    (
+                        e
+                        for e in evs
+                        if isinstance(e, dict)
+                        and e.get("agent_id") == run_aid
+                        and e.get("url") == url
+                    ),
                     None,
                 )
                 if matched_ev is not None:
