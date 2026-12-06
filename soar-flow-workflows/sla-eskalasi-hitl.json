@@ -8,7 +8,7 @@
     "canvas_nodes": [
       {
         "id": "cron_sla",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 80, "y": 180 },
         "data": {
           "label": "Jadwal 5 Menit",
@@ -27,7 +27,7 @@
       },
       {
         "id": "check_overdue",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 360, "y": 180 },
         "data": {
           "label": "Cek Overdue HITL",
@@ -51,7 +51,7 @@
       },
       {
         "id": "tg_escalate",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 640, "y": 180 },
         "data": {
           "label": "Kirim Eskalasi Telegram",
@@ -75,7 +75,7 @@
       },
       {
         "id": "mark_escalated",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 920, "y": 180 },
         "data": {
           "label": "Tandai Escalated",

@@ -139,6 +139,11 @@ class WorkflowExportsTest(unittest.TestCase):
             nodes_by_id: dict[str, dict] = {}
             for node in nodes:
                 nid = node["id"]
+                self.assertEqual(
+                    node.get("type"),
+                    "z8node",
+                    f"Node {nid} in {slug} must use lowercase 'z8node' for React Flow",
+                )
                 self.assertNotIn(nid, nodes_by_id, f"Duplicate node id {nid} in {slug}")
                 nodes_by_id[nid] = node
                 data = node["data"]

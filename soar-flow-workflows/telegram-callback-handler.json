@@ -8,7 +8,7 @@
     "canvas_nodes": [
       {
         "id": "wh_tg_cb",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 60, "y": 200 },
         "data": {
           "label": "Webhook Telegram Callback",
@@ -29,7 +29,7 @@
       },
       {
         "id": "parse_cb",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 320, "y": 200 },
         "data": {
           "label": "Parse Callback Query",
@@ -53,7 +53,7 @@
       },
       {
         "id": "answer_cb",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 600, "y": 80 },
         "data": {
           "label": "Answer Callback",
@@ -77,7 +77,7 @@
       },
       {
         "id": "resolve_dec",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 600, "y": 280 },
         "data": {
           "label": "Resolve HITL Decision",
@@ -101,7 +101,7 @@
       },
       {
         "id": "exec_ar",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 880, "y": 280 },
         "data": {
           "label": "Execute Active Response",
@@ -125,7 +125,7 @@
       },
       {
         "id": "edit_msg",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 1160, "y": 280 },
         "data": {
           "label": "Edit Pesan Keputusan",

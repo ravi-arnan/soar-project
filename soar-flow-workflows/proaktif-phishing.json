@@ -8,7 +8,7 @@
     "canvas_nodes": [
       {
         "id": "cron_proaktif",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 60, "y": 180 },
         "data": {
           "label": "Jadwal Per Jam",
@@ -27,7 +27,7 @@
       },
       {
         "id": "fetch_urlhaus",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 320, "y": 180 },
         "data": {
           "label": "Ambil Feed URLhaus",
@@ -51,7 +51,7 @@
       },
       {
         "id": "parse_csv",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 600, "y": 180 },
         "data": {
           "label": "Parse URLhaus CSV",
@@ -79,7 +79,7 @@
       },
       {
         "id": "proactive_scan",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 880, "y": 180 },
         "data": {
           "label": "Verifikasi GSB & Sinkhole",
@@ -106,7 +106,7 @@
       },
       {
         "id": "tg_summary",
-        "type": "z8Node",
+        "type": "z8node",
         "position": { "x": 1160, "y": 180 },
         "data": {
           "label": "Notif Ringkasan",
