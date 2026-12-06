@@ -1,6 +1,6 @@
-# KARTU CONTEKAN DEMO — SOAR Open-Source
+# KARTU CONTEKAN DEMO - SOAR Ringan Berbasis Rust
 
-**Implementasi Sistem SOAR Open-Source Berbasis n8n untuk Deteksi dan Respons Ancaman Malware dan Phishing dengan Mitigasi Aktif Human-in-the-Loop (Studi Kasus: CV Bali Handmade)**
+**Rancang Bangun Sistem SOAR Ringan Berbasis Rust untuk Deteksi dan Respons Ancaman Malware dan Phishing dengan Mitigasi Aktif Human-in-the-Loop (Studi Kasus: CV Bali Handmade)**
 
 Ravi Arnan Irianto (2305551076)
 

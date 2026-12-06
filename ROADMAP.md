@@ -1,7 +1,8 @@
-# ROADMAP — SOAR Open-Source (Wazuh + n8n + HITL)
+# ROADMAP - SOAR Ringan Berbasis Rust (soar-agent + soar-indexer-rs + soar-flow + HITL)
 
 Konsolidasi **gap (kesenjangan/masalah)** dan **solusi** untuk proyek:
-*Implementasi Sistem SOAR Open-Source Berbasis n8n untuk Deteksi dan Respons Ancaman Malware dan Phishing dengan Mitigasi Aktif Human-in-the-Loop (Studi Kasus: CV Bali Handmade)* — Ravi Arnan Irianto (2305551076).
+*Rancang Bangun Sistem SOAR Ringan Berbasis Rust untuk Deteksi dan Respons Ancaman Malware dan Phishing dengan Mitigasi Aktif Human-in-the-Loop (Studi Kasus: CV Bali Handmade)* - Ravi Arnan Irianto (2305551076).
+Catatan migrasi orkestrator: `n8n` (455 MiB RAM) kini memiliki pengganti native Rust `soar-flow` (`soar-flow/` & `soar-flow-workflows/`, ~5,5-28 MiB RAM) lewat profile `native-core`.
 
 Kategori: (A) Bug keandalan, (B) Keandalan threat-intel, (C) Bukti ilmiah, (D) Keamanan platform, (E) Arsitektur, (F) Kontribusi terhadap masalah industri, (G) Perluasan cakupan deteksi (penguatan TA), (H) Pemeliharaan & modernisasi stack, (I) Agen Ringan.
 
