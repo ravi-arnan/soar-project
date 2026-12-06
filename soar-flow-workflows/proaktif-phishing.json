@@ -1,0 +1,164 @@
+{
+  "z8run_version": "0.2.0",
+  "export_format": 1,
+  "flow": {
+    "name": "Proaktif Phishing (URLhaus)",
+    "description": "Ambil feed URLhaus per jam, verifikasi via Google Safe Browsing, sinkhole domain berbahaya ke agent aktif, dan laporkan ringkasan Telegram.",
+    "version": "1.0.0",
+    "canvas_nodes": [
+      {
+        "id": "cron_proaktif",
+        "type": "z8Node",
+        "position": { "x": 60, "y": 180 },
+        "data": {
+          "label": "Jadwal Per Jam",
+          "type": "cron-trigger",
+          "category": "input",
+          "icon": "Zap",
+          "config": {
+            "cron": "0 * * * *",
+            "timezone": "Asia/Makassar",
+            "payload": {}
+          },
+          "status": "idle",
+          "inputs": [],
+          "outputs": [{ "id": "output", "name": "Output", "type": "object" }]
+        }
+      },
+      {
+        "id": "fetch_urlhaus",
+        "type": "z8Node",
+        "position": { "x": 320, "y": 180 },
+        "data": {
+          "label": "Ambil Feed URLhaus",
+          "type": "http-request",
+          "category": "process",
+          "icon": "Send",
+          "config": {
+            "url": "https://urlhaus.abuse.ch/downloads/csv_recent/",
+            "method": "GET",
+            "headers": {},
+            "bodyPath": "",
+            "timeout": 20000
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "response", "name": "Response", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      },
+      {
+        "id": "parse_csv",
+        "type": "z8Node",
+        "position": { "x": 600, "y": 180 },
+        "data": {
+          "label": "Parse URLhaus CSV",
+          "type": "soar-alert-extract",
+          "category": "security",
+          "icon": "Filter",
+          "config": {
+            "mode": "urlhaus_csv",
+            "enableDedup": false,
+            "dedupWindowSecs": 300,
+            "dropDuplicate": false,
+            "maxItems": 15,
+            "fleetUrl": ""
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "malware", "name": "Malware", "type": "object" },
+            { "id": "chain", "name": "Chain", "type": "object" },
+            { "id": "phishing", "name": "Phishing", "type": "object" },
+            { "id": "duplicate", "name": "Duplicate", "type": "object" },
+            { "id": "output", "name": "Output", "type": "object" }
+          ]
+        }
+      },
+      {
+        "id": "proactive_scan",
+        "type": "z8Node",
+        "position": { "x": 880, "y": 180 },
+        "data": {
+          "label": "Verifikasi GSB & Sinkhole",
+          "type": "soar-intel-cache",
+          "category": "security",
+          "icon": "Database",
+          "config": {
+            "operation": "proactive_scan",
+            "windowSecs": 86400,
+            "fleetUrl": "",
+            "mispUrl": "",
+            "urlscanWaitMs": 0,
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "hit", "name": "Cache Hit", "type": "object" },
+            { "id": "miss", "name": "Cache Miss", "type": "object" },
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "empty", "name": "Empty", "type": "object" }
+          ]
+        }
+      },
+      {
+        "id": "tg_summary",
+        "type": "z8Node",
+        "position": { "x": 1160, "y": 180 },
+        "data": {
+          "label": "Notif Ringkasan",
+          "type": "soar-telegram-hitl",
+          "category": "security",
+          "icon": "Send",
+          "config": {
+            "operation": "send_info",
+            "botToken": "",
+            "chatId": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      }
+    ],
+    "canvas_edges": [
+      {
+        "id": "e_pro_1",
+        "source": "cron_proaktif",
+        "sourceHandle": "output",
+        "target": "fetch_urlhaus",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_pro_2",
+        "source": "fetch_urlhaus",
+        "sourceHandle": "response",
+        "target": "parse_csv",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_pro_3",
+        "source": "parse_csv",
+        "sourceHandle": "output",
+        "target": "proactive_scan",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_pro_4",
+        "source": "proactive_scan",
+        "sourceHandle": "output",
+        "target": "tg_summary",
+        "targetHandle": "input"
+      }
+    ],
+    "viewport": { "x": 0, "y": 0, "zoom": 0.85 }
+  }
+}

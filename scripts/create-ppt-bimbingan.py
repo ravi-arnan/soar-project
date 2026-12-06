@@ -87,13 +87,13 @@ def make_table(slide, left, top, width, height, rows, cols_width=None, header_co
 # ═══════════════════════════════════════════════════════════════
 slide = prs.slides.add_slide(prs.slide_layouts[6])
 
-add_text(slide, 1, 1.5, 11, 1.5,
-    "Implementasi Sistem SOAR Open-Source\nBerbasis n8n untuk Deteksi dan Respons\nAncaman Malware dan Phishing",
-    32, BLACK, True, PP_ALIGN.CENTER)
+add_text(slide, 1, 1.4, 11, 1.6,
+    "Rancang Bangun Sistem SOAR Ringan\nBerbasis Rust untuk Deteksi dan Respons\nAncaman Malware dan Phishing",
+    30, BLACK, True, PP_ALIGN.CENTER)
 
-add_text(slide, 1, 4.0, 11, 0.5,
-    "dengan Mitigasi Aktif Human-in-the-Loop",
-    20, GRAY, False, PP_ALIGN.CENTER)
+add_text(slide, 1, 3.9, 11, 0.8,
+    "dengan Mitigasi Aktif Human-in-the-Loop\n(Studi Kasus: CV Bali Handmade)",
+    18, GRAY, False, PP_ALIGN.CENTER)
 
 add_divider(slide, 4, 4.8, 5)
 

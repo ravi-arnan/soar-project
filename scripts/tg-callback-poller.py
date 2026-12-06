@@ -18,9 +18,38 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+def _is_soar_flow_target(environ=None):
+    env = os.environ if environ is None else environ
+    return bool(
+        env.get("SOAR_FLOW_WEBHOOK_URL", "").strip()
+        or env.get("SOAR_FLOW_BASE_URL", "").strip()
+    )
+
+
+def _resolve_webhook_url(environ=None):
+    env = os.environ if environ is None else environ
+    explicit = env.get("SOAR_FLOW_WEBHOOK_URL", "").strip()
+    if explicit:
+        return explicit
+    base = env.get("SOAR_FLOW_BASE_URL", "").strip()
+    if base:
+        return f"{base.rstrip('/')}/webhook/tg-callback"
+    return env.get("N8N_WEBHOOK", "").strip() or "http://127.0.0.1:5678/webhook/tg-callback"
+
+
+def _resolve_webhook_secret(environ=None):
+    env = os.environ if environ is None else environ
+    if _is_soar_flow_target(env):
+        return (
+            env.get("SOAR_WEBHOOK_SECRET", "").strip()
+            or env.get("N8N_WEBHOOK_SECRET", "").strip()
+        )
+    return env.get("N8N_WEBHOOK_SECRET", "").strip()
+
+
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-N8N_WEBHOOK = os.environ.get("N8N_WEBHOOK", "http://127.0.0.1:5678/webhook/tg-callback")
-WEBHOOK_SECRET = os.environ.get("N8N_WEBHOOK_SECRET", "").strip()
+N8N_WEBHOOK = _resolve_webhook_url()
+WEBHOOK_SECRET = _resolve_webhook_secret()
 OFFSET_FILE = os.environ.get("TG_POLLER_OFFSET_FILE", "").strip()
 MAX_FAILURES_PER_UPDATE = int(os.environ.get("TG_POLLER_MAX_RETRIES", "3"))
 

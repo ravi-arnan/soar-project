@@ -4,8 +4,8 @@ Dokumen ini menjawab: **apakah proyek masih relevan, adakah teknologi terbaru ya
 menggantikan, dan apa kata literatur 2025–2026** — beserta daftar **pro/kontra**nya.
 Hasil *full research sweep* 2026-10-08 (versi komponen, CVE, tren industri, jurnal).
 
-Proyek: *Implementasi Sistem SOAR Open-Source Berbasis n8n… (Studi Kasus: CV Bali Handmade)*
-— Ravi Arnan Irianto (2305551076).
+Proyek: *Rancang Bangun Sistem SOAR Ringan Berbasis Rust untuk Deteksi dan Respons Ancaman Malware dan Phishing dengan Mitigasi Aktif Human-in-the-Loop (Studi Kasus: CV Bali Handmade)*
+- Ravi Arnan Irianto (2305551076).
 
 ---
 

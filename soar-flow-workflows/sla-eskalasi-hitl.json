@@ -1,0 +1,126 @@
+{
+  "z8run_version": "0.2.0",
+  "export_format": 1,
+  "flow": {
+    "name": "SLA Eskalasi HITL",
+    "description": "Cek keputusan HITL yang melewati deadline SLA setiap 5 menit dan kirim eskalasi Telegram.",
+    "version": "1.0.0",
+    "canvas_nodes": [
+      {
+        "id": "cron_sla",
+        "type": "z8Node",
+        "position": { "x": 80, "y": 180 },
+        "data": {
+          "label": "Jadwal 5 Menit",
+          "type": "cron-trigger",
+          "category": "input",
+          "icon": "Zap",
+          "config": {
+            "cron": "*/5 * * * *",
+            "timezone": "Asia/Makassar",
+            "payload": {}
+          },
+          "status": "idle",
+          "inputs": [],
+          "outputs": [{ "id": "output", "name": "Output", "type": "object" }]
+        }
+      },
+      {
+        "id": "check_overdue",
+        "type": "z8Node",
+        "position": { "x": 360, "y": 180 },
+        "data": {
+          "label": "Cek Overdue HITL",
+          "type": "soar-fleet-action",
+          "category": "security",
+          "icon": "Zap",
+          "config": {
+            "operation": "check_overdue",
+            "fleetUrl": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "empty", "name": "Empty", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      },
+      {
+        "id": "tg_escalate",
+        "type": "z8Node",
+        "position": { "x": 640, "y": 180 },
+        "data": {
+          "label": "Kirim Eskalasi Telegram",
+          "type": "soar-telegram-hitl",
+          "category": "security",
+          "icon": "Send",
+          "config": {
+            "operation": "send_escalation",
+            "botToken": "",
+            "chatId": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      },
+      {
+        "id": "mark_escalated",
+        "type": "z8Node",
+        "position": { "x": 920, "y": 180 },
+        "data": {
+          "label": "Tandai Escalated",
+          "type": "soar-fleet-action",
+          "category": "security",
+          "icon": "Zap",
+          "config": {
+            "operation": "mark_escalated",
+            "fleetUrl": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "empty", "name": "Empty", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      }
+    ],
+    "canvas_edges": [
+      {
+        "id": "e_sla_1",
+        "source": "cron_sla",
+        "sourceHandle": "output",
+        "target": "check_overdue",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_sla_2",
+        "source": "check_overdue",
+        "sourceHandle": "output",
+        "target": "tg_escalate",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_sla_3",
+        "source": "tg_escalate",
+        "sourceHandle": "output",
+        "target": "mark_escalated",
+        "targetHandle": "input"
+      }
+    ],
+    "viewport": { "x": 0, "y": 0, "zoom": 0.9 }
+  }
+}

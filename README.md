@@ -1,15 +1,15 @@
 <div align="center">
 
-# Agentic-Driven Open-Source SOAR
+# Agentic-Driven Lightweight Rust SOAR
 
-**Autonomous AI-Driven Security Orchestration, Automation, and Response Platform Built on Native Rust SOAR Core (`soar-agent` + `soar-indexer-rs`), Wazuh-Compatible Telemetry, n8n, and Human-in-the-Loop Governance**
+**Autonomous AI-Driven Security Orchestration, Automation, and Response Platform Built on Native Rust SOAR Core (`soar-agent` + `soar-indexer-rs` + `soar-flow`), Wazuh/n8n Legacy Compatibility, and Human-in-the-Loop Governance**
 
 [![Status](https://img.shields.io/badge/status-active-success)](#)
 [![Release](https://img.shields.io/badge/release-v1.1.0-006BB4)](https://github.com/ravi-arnan/soar-project/releases/tag/v1.1.0)
 [![CI](https://github.com/ravi-arnan/soar-project/actions/workflows/ci.yml/badge.svg)](https://github.com/ravi-arnan/soar-project/actions/workflows/ci.yml)
-[![Architecture](https://img.shields.io/badge/architecture-Agentic_SOAR-006BB4)](#core-focus-agentic-driven-soar)
-[![Wazuh](https://img.shields.io/badge/Wazuh-4.14.10-005792)](https://wazuh.com)
-[![n8n](https://img.shields.io/badge/n8n-2.48.8-EA4B71?logo=n8n&logoColor=white)](https://n8n.io)
+[![Architecture](https://img.shields.io/badge/architecture-Rust_Native_SOAR-006BB4)](#core-focus-agentic-driven-soar)
+[![Orchestrator](https://img.shields.io/badge/soar--flow-Rust-000000?logo=rust&logoColor=white)](soar-flow-workflows/)
+[![Legacy](https://img.shields.io/badge/n8n_baseline-2.48.8-EA4B71?logo=n8n&logoColor=white)](n8n-workflows/)
 [![Agent](https://img.shields.io/badge/soar--agent-Rust-000000?logo=rust&logoColor=white)](agent-rs/)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC_2.0-017D73)](scripts/soar_mcp_server.py)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://www.docker.com)

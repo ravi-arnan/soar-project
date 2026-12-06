@@ -64,6 +64,7 @@ export const WazuhHeader = React.memo(function WazuhHeader({
   const [loggingOut, setLoggingOut] = useState(false);
   const { user: currentUser, logout } = useAuth();
   const isAdmin = currentUser?.role === 'admin';
+  const isSoarFlow = health?.orchestrator_engine === 'soar-flow';
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
   const totalThreats =
@@ -199,7 +200,7 @@ export const WazuhHeader = React.memo(function WazuhHeader({
                 </div>
                 <div className="px-3 py-2 space-y-1.5 text-[12px] text-[#535966]">
                   <div className="flex justify-between items-center">
-                    <span>n8n Workflow SOAR</span>
+                    <span>{isSoarFlow ? 'soar-flow SOAR (Rust)' : 'n8n Workflow SOAR'}</span>
                     <span
                       className={
                         health?.n8n
@@ -699,12 +700,20 @@ export const WazuhHeader = React.memo(function WazuhHeader({
                         />
                         <div>
                           <div className="font-semibold text-[#1A1C21]">
-                            {health?.n8n ? 'Pipeline SOAR n8n Siap' : 'Pipeline SOAR n8n Terputus'}
+                            {isSoarFlow
+                              ? health?.n8n
+                                ? 'Pipeline SOAR soar-flow Siap'
+                                : 'Pipeline SOAR soar-flow Terputus'
+                              : health?.n8n
+                                ? 'Pipeline SOAR n8n Siap'
+                                : 'Pipeline SOAR n8n Terputus'}
                           </div>
                           <div className="text-[11px] text-[#5A626F] mt-0.5 leading-snug">
                             {health?.n8n
                               ? 'Playbook respons otomatis (Block Domain & Karantina File) beroperasi normal.'
-                              : 'Layanan n8n tidak merespons healthcheck. Periksa container n8n pada server.'}
+                              : isSoarFlow
+                                ? 'Layanan soar-flow tidak merespons healthcheck. Periksa container soar-flow pada server.'
+                                : 'Layanan n8n tidak merespons healthcheck. Periksa container n8n pada server.'}
                           </div>
                         </div>
                       </div>
@@ -893,7 +902,9 @@ export const WazuhHeader = React.memo(function WazuhHeader({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#535966]">Automation Core:</span>
-                  <span className="font-mono font-medium">n8n 2.48.8 Workflow Engine</span>
+                  <span className="font-mono font-medium">
+                    {isSoarFlow ? 'soar-flow (Rust + SQLite WAL)' : 'n8n 2.48.8 Workflow Engine'}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#535966]">Backend Monitor:</span>

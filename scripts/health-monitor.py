@@ -37,6 +37,17 @@ def _wazuh_enabled():
     return raw not in ("0", "false", "no", "off")
 
 
+def _resolve_orchestrator_health_url(environ=None):
+    env = os.environ if environ is None else environ
+    explicit = env.get("ORCHESTRATOR_HEALTH_URL", "").strip()
+    if explicit:
+        return explicit
+    base = env.get("SOAR_FLOW_BASE_URL", "").strip()
+    if base:
+        return f"{base.rstrip('/')}/healthz"
+    return env.get("N8N_HEALTH_URL", "").strip() or "http://127.0.0.1:5678/healthz"
+
+
 def _cfg():
     return {
         "token": os.environ["TELEGRAM_BOT_TOKEN"],
@@ -45,7 +56,7 @@ def _cfg():
         "wazuh_user": os.environ.get("WAZUH_API_USER", "wazuh-wui"),
         "wazuh_pass": os.environ.get("WAZUH_API_PASS", ""),
         "wazuh_indexer_url": os.environ.get("WAZUH_INDEXER_URL", "").rstrip("/"),
-        "n8n_url": os.environ.get("N8N_HEALTH_URL", "http://127.0.0.1:5678/healthz"),
+        "n8n_url": _resolve_orchestrator_health_url(),
         "fleet_url": os.environ.get("FLEET_URL", "http://127.0.0.1:8080").rstrip("/"),
         "fleet_token": os.environ.get("FLEET_COMMAND_TOKEN", ""),
         "dashboard_url": os.environ.get("DASHBOARD_URL", "http://127.0.0.1:3000").rstrip("/"),

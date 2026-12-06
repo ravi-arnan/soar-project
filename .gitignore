@@ -1,5 +1,6 @@
 # Wazuh Docker (upstream repo — track version saja di README)
 wazuh-docker/
+soar-flow/
 
 # Backup snapshots (lokal; sebagian memuat key API lama — JANGAN commit)
 backups/

@@ -1,0 +1,197 @@
+{
+  "z8run_version": "0.2.0",
+  "export_format": 1,
+  "flow": {
+    "name": "Telegram Callback Handler",
+    "description": "Menangani tombol HITL Telegram (karantina, sinkhole, acknowledge, false positive) dan dispatch active response.",
+    "version": "1.0.0",
+    "canvas_nodes": [
+      {
+        "id": "wh_tg_cb",
+        "type": "z8Node",
+        "position": { "x": 60, "y": 200 },
+        "data": {
+          "label": "Webhook Telegram Callback",
+          "type": "webhook-trigger",
+          "category": "input",
+          "icon": "Webhook",
+          "config": {
+            "method": "POST",
+            "path": "/tg-callback",
+            "authType": "none",
+            "authToken": "",
+            "responseMode": "onReceived"
+          },
+          "status": "idle",
+          "inputs": [],
+          "outputs": [{ "id": "output", "name": "Output", "type": "object" }]
+        }
+      },
+      {
+        "id": "parse_cb",
+        "type": "z8Node",
+        "position": { "x": 320, "y": 200 },
+        "data": {
+          "label": "Parse Callback Query",
+          "type": "soar-telegram-hitl",
+          "category": "security",
+          "icon": "Send",
+          "config": {
+            "operation": "parse_callback",
+            "botToken": "",
+            "chatId": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      },
+      {
+        "id": "answer_cb",
+        "type": "z8Node",
+        "position": { "x": 600, "y": 80 },
+        "data": {
+          "label": "Answer Callback",
+          "type": "soar-telegram-hitl",
+          "category": "security",
+          "icon": "Send",
+          "config": {
+            "operation": "answer_callback",
+            "botToken": "",
+            "chatId": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      },
+      {
+        "id": "resolve_dec",
+        "type": "z8Node",
+        "position": { "x": 600, "y": 280 },
+        "data": {
+          "label": "Resolve HITL Decision",
+          "type": "soar-fleet-action",
+          "category": "security",
+          "icon": "Zap",
+          "config": {
+            "operation": "resolve_decision",
+            "fleetUrl": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "empty", "name": "Empty", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      },
+      {
+        "id": "exec_ar",
+        "type": "z8Node",
+        "position": { "x": 880, "y": 280 },
+        "data": {
+          "label": "Execute Active Response",
+          "type": "soar-fleet-action",
+          "category": "security",
+          "icon": "Zap",
+          "config": {
+            "operation": "execute_callback_ar",
+            "fleetUrl": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "empty", "name": "Empty", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      },
+      {
+        "id": "edit_msg",
+        "type": "z8Node",
+        "position": { "x": 1160, "y": 280 },
+        "data": {
+          "label": "Edit Pesan Keputusan",
+          "type": "soar-telegram-hitl",
+          "category": "security",
+          "icon": "Send",
+          "config": {
+            "operation": "edit_message",
+            "botToken": "",
+            "chatId": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      }
+    ],
+    "canvas_edges": [
+      {
+        "id": "e_cb_1",
+        "source": "wh_tg_cb",
+        "sourceHandle": "output",
+        "target": "parse_cb",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_cb_2",
+        "source": "parse_cb",
+        "sourceHandle": "output",
+        "target": "answer_cb",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_cb_3",
+        "source": "parse_cb",
+        "sourceHandle": "output",
+        "target": "resolve_dec",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_cb_4",
+        "source": "resolve_dec",
+        "sourceHandle": "output",
+        "target": "exec_ar",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_cb_5",
+        "source": "exec_ar",
+        "sourceHandle": "output",
+        "target": "edit_msg",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_cb_6",
+        "source": "exec_ar",
+        "sourceHandle": "error",
+        "target": "edit_msg",
+        "targetHandle": "input"
+      }
+    ],
+    "viewport": { "x": 0, "y": 0, "zoom": 0.85 }
+  }
+}

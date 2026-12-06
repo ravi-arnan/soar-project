@@ -4,6 +4,9 @@ Dokumentasi arsitektur teknis dari sistem SOAR open-source untuk deteksi malware
 
 ## 1. High-Level Architecture
 
+> **Revisi 2026-12-07 (Orkestrator Native Rust `soar-flow`):**
+> Orkestrator `n8n` (455-472 MiB RAM) dimigrasikan ke **`soar-flow`** (fork Rust `z8run` dengan `--features embed-ui`, Axum + Tokio + SQLite WAL + React Flow editor, `5,49 MiB` idle dan `28,05 MiB` setelah uji `N=30`) melalui profile `native-core`, melengkapi core native Rust (`soar-agent` + `soar-indexer-rs` + `soar-flow`) dengan tetap menjaga kompatibilitas fallback ke `n8n` lewat `SOAR_FLOW_BASE_URL` dan `ORCHESTRATOR_HEALTH_URL`.
+>
 > **Revisi 2026-12-03/04 (Cutover Native Rust SOAR Core H6 & Modular Control Plane):**
 > Sejak tahap H6 (`WAZUH_ENABLED=false`), stack produksi beralih ke **Native Rust SOAR Core**: korelasi Sysmon/process-chain (`110001..110044`) dijalankan langsung di endpoint oleh `soar-agent` v0.4.0 (`process_chain.rs`), indexing OpenSearch-compatible dilayani oleh `soar-indexer-rs` (Axum + SQLite WAL/FTS5, `39,57 MiB` untuk `441.132` dokumen), control plane `fleet-monitor` dimodularisasi ke `scripts/fleet/`, dan dashboard Next.js 16.5 (`fleet-dashboard`) menyediakan **Quarantine Vault**, **MITRE ATT&CK Matrix**, **HITL Approval Queue**, **RBAC** (`token_version`), serta **Saved API Keys**. Stack Wazuh tetap tersedia untuk perbandingan komparatif. Lihat **§13** di bawah dan `docs/en/ARCHITECTURE.md`.
 >

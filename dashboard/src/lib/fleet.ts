@@ -169,6 +169,7 @@ export interface FleetBackgroundTask {
 
 export interface FleetHealth {
   n8n: boolean;
+  orchestrator_engine?: string;
   gemini: boolean;
   wazuh_enabled?: boolean;
   wazuh_api: boolean;
@@ -400,6 +401,7 @@ export function useFleet(pollMs = 5000): UseFleetResult {
           prevStats.events_total === nextStats.events_total &&
           sameSeverity &&
           prevHealth.n8n === nextHealth.n8n &&
+          prevHealth.orchestrator_engine === nextHealth.orchestrator_engine &&
           prevHealth.gemini === nextHealth.gemini &&
           prevHealth.wazuh_enabled === nextHealth.wazuh_enabled &&
           prevHealth.wazuh_api === nextHealth.wazuh_api &&

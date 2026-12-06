@@ -152,7 +152,13 @@ export function NetworkMapView({ agents, health, onSelectAgent }: NetworkMapView
     return Array.from(map.values()).sort((a, b) => b.active + b.disconnected - (a.active + a.disconnected));
   }, [normalized]);
 
-  const managerOk = health ? health.wazuh_api && health.n8n : true;
+  const isSoarFlow = health?.orchestrator_engine === 'soar-flow';
+  const detectionOk = health
+    ? health.wazuh_enabled === false
+      ? Boolean(health.indexer)
+      : health.wazuh_api
+    : true;
+  const managerOk = health ? detectionOk && health.n8n : true;
 
   return (
     <div className="space-y-4">
@@ -263,14 +269,14 @@ export function NetworkMapView({ agents, health, onSelectAgent }: NetworkMapView
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[13px] font-semibold text-[#1A1C21] flex items-center gap-1.5">
                   <WuiIcon type="bolt" size="s" className="text-[#006BB4]" />
-                  <span>n8n SOAR Orchestrator</span>
+                  <span>{isSoarFlow ? 'soar-flow Orchestrator (Rust)' : 'n8n SOAR Orchestrator'}</span>
                 </span>
                 <WuiHealth tone={health?.n8n === false ? 'danger' : 'success'}>
                   {health?.n8n === false ? 'Offline' : 'Active'}
                 </WuiHealth>
               </div>
               <div className="mt-2 pt-2 border-t border-[#E9EDF3] text-[11.5px] text-[#535966] space-y-1 font-mono">
-                <div>Webhook Engine: HTTP :5678</div>
+                <div>Webhook Engine: HTTP {isSoarFlow ? ':7700' : ':5678'}</div>
                 <div>Pipeline: Malware, FIM &amp; Phishing</div>
               </div>
             </div>

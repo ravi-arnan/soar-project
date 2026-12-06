@@ -703,6 +703,7 @@ def _post_seen(h, fm):
         except (TypeError, ValueError):
             window = 300
         window = max(10, min(window, 3600))
+        peek = bool(j.get("peek", False))
         now = time.time()
         with _fleet_locks.SEEN_LOCK:
             for k in [k for k, ts in list(fm.SEEN.items()) if now - ts > window]:
@@ -710,7 +711,8 @@ def _post_seen(h, fm):
             if key in fm.SEEN:
                 dup = True
             else:
-                fm.SEEN[key] = now
+                if not peek:
+                    fm.SEEN[key] = now
                 dup = False
         h._json(200, {"duplicate": dup})
     except Exception as e:
@@ -1766,14 +1768,26 @@ def _post_agent_webhook_relay(h, path, fm):
         h._unauthorized()
         return
     hook_slug = "wazuh-phishing" if path.endswith("/phishing") else "wazuh-alert"
-    n8n_base = (
-        getattr(fm, "N8N_WEBHOOK_BASE", None)
-        or os.environ.get("N8N_WEBHOOK_BASE")
+    soar_flow_base = (
+        getattr(fm, "SOAR_FLOW_BASE_URL", None)
+        or os.environ.get("SOAR_FLOW_BASE_URL", "").strip()
+    )
+    use_soar_flow = bool(soar_flow_base)
+    orchestrator_base = (
+        soar_flow_base
+        or getattr(fm, "N8N_WEBHOOK_BASE", None)
+        or os.environ.get("N8N_WEBHOOK_BASE", "").strip()
         or "http://127.0.0.1:5678"
     ).rstrip("/")
-    target_url = f"{n8n_base}/webhook/{hook_slug}"
+    target_url = f"{orchestrator_base}/webhook/{hook_slug}"
     fwd_headers = {"Content-Type": "application/json"}
-    wh_secret = os.environ.get("N8N_WEBHOOK_SECRET", "").strip()
+    if use_soar_flow:
+        wh_secret = (
+            os.environ.get("SOAR_WEBHOOK_SECRET", "").strip()
+            or os.environ.get("N8N_WEBHOOK_SECRET", "").strip()
+        )
+    else:
+        wh_secret = os.environ.get("N8N_WEBHOOK_SECRET", "").strip()
     if wh_secret:
         fwd_headers["X-SOAR-Webhook-Secret"] = wh_secret
     req = urllib.request.Request(
@@ -1798,4 +1812,4 @@ def _post_agent_webhook_relay(h, path, fm):
             pass
         h._json(he.code if 400 <= he.code < 600 else 502, {"error": err_txt or str(he)})
     except Exception as e:
-        h._json(502, {"error": f"relay webhook n8n gagal: {e}"})
+        h._json(502, {"error": f"relay webhook orchestrator gagal: {e}"})
