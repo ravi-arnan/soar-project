@@ -599,15 +599,38 @@ def _collect_background_tasks(fleet_agents):
     }
 
 
+def _resolve_orchestrator_health_cfg(environ=None):
+    """Tentukan health URL orchestrator (ORCHESTRATOR_HEALTH_URL / SOAR_FLOW_BASE_URL / N8N_HEALTH_URL) dan nama engine."""
+    env = os.environ if environ is None else environ
+    explicit_health = env.get("ORCHESTRATOR_HEALTH_URL", "").strip()
+    soar_flow_base = env.get("SOAR_FLOW_BASE_URL", "").strip()
+    n8n_health = env.get("N8N_HEALTH_URL", "").strip()
+
+    if explicit_health:
+        url = explicit_health
+    elif soar_flow_base:
+        url = f"{soar_flow_base.rstrip('/')}/healthz"
+    elif n8n_health:
+        url = n8n_health
+    else:
+        url = "http://127.0.0.1:5678/healthz"
+
+    is_soar_flow = bool(soar_flow_base) or (":7700" in url) or ("soar-flow" in url)
+    engine = "soar-flow" if is_soar_flow else "n8n"
+    return url, engine
+
+
 def _cfg():
     # ponytail: default 127.0.0.1 untuk host, docker-compose akan override via env_file/host.docker.internal jika perlu
+    orch_url, orch_engine = _resolve_orchestrator_health_cfg()
     return {
         "wazuh_url": os.environ.get("WAZUH_API_URL", "https://127.0.0.1:55000").rstrip(
             "/"
         ),
         "wazuh_user": os.environ.get("WAZUH_API_USER", "wazuh-wui"),
         "wazuh_pass": os.environ.get("WAZUH_API_PASS", ""),
-        "n8n_url": os.environ.get("N8N_HEALTH_URL", "http://127.0.0.1:5678/healthz"),
+        "n8n_url": orch_url,
+        "orchestrator_engine": orch_engine,
         "gemini_key": os.environ.get("GEMINI_API_KEY", ""),
         "port": int(os.environ.get("FLEET_PORT", "8080")),
     }
@@ -782,6 +805,7 @@ def build_fleet(cfg):
     )
     health = {
         "n8n": check_http(cfg["n8n_url"]),
+        "orchestrator_engine": cfg.get("orchestrator_engine", "n8n"),
         "gemini": has_gemini,
         "wazuh_enabled": wazuh_enabled,
         "wazuh_api": (len(wazuh_agents) > 0) if wazuh_enabled else False,

@@ -99,6 +99,23 @@ class TestHealthMonitor(unittest.TestCase):
             else:
                 os.environ["WAZUH_ENABLED"] = orig
 
+    def test_resolve_orchestrator_health_url_precedence(self):
+        self.assertEqual(
+            hm._resolve_orchestrator_health_url({}),
+            "http://127.0.0.1:5678/healthz",
+        )
+        self.assertEqual(
+            hm._resolve_orchestrator_health_url({"SOAR_FLOW_BASE_URL": "http://127.0.0.1:7700/"}),
+            "http://127.0.0.1:7700/healthz",
+        )
+        self.assertEqual(
+            hm._resolve_orchestrator_health_url({
+                "SOAR_FLOW_BASE_URL": "http://127.0.0.1:7700",
+                "ORCHESTRATOR_HEALTH_URL": "http://127.0.0.1:17700/healthz",
+            }),
+            "http://127.0.0.1:17700/healthz",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

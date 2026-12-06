@@ -1247,6 +1247,93 @@ class WazuhCutoverTahap3Tests(_ApiTestCase):
         self.assertEqual(body["total_events"], 1)
         self.assertEqual(body["techniques"][0]["technique_id"], "T1490")
 
+    def test_resolve_orchestrator_health_cfg_precedence(self):
+        url, engine = fleet_monitor._resolve_orchestrator_health_cfg({})
+        self.assertEqual(url, "http://127.0.0.1:5678/healthz")
+        self.assertEqual(engine, "n8n")
+
+        url2, engine2 = fleet_monitor._resolve_orchestrator_health_cfg(
+            {"SOAR_FLOW_BASE_URL": "http://127.0.0.1:7700/"}
+        )
+        self.assertEqual(url2, "http://127.0.0.1:7700/healthz")
+        self.assertEqual(engine2, "soar-flow")
+
+        url3, engine3 = fleet_monitor._resolve_orchestrator_health_cfg(
+            {
+                "ORCHESTRATOR_HEALTH_URL": "http://127.0.0.1:7700/healthz",
+                "N8N_HEALTH_URL": "http://127.0.0.1:5678/healthz",
+            }
+        )
+        self.assertEqual(url3, "http://127.0.0.1:7700/healthz")
+        self.assertEqual(engine3, "soar-flow")
+
+    def test_agent_webhook_relay_routes_soar_flow_and_falls_back_to_n8n(self):
+        tok = fleet_monitor.FLEET_COMMAND_TOKEN
+        real_urlopen = urlopen
+        captured = []
+
+        class _FakeResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return b'{"message":"Workflow was started"}'
+
+        def fake_urlopen(req, *args, **kwargs):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.startswith(self.base_url):
+                return real_urlopen(req, *args, **kwargs)
+            captured.append((url, dict(req.header_items())))
+            return _FakeResp()
+
+        with unittest.mock.patch.dict(
+            os.environ,
+            {
+                "SOAR_FLOW_BASE_URL": "http://127.0.0.1:7700/",
+                "N8N_WEBHOOK_BASE": "http://127.0.0.1:5678",
+                "SOAR_WEBHOOK_SECRET": "soar-sec",
+                "N8N_WEBHOOK_SECRET": "n8n-sec",
+            },
+            clear=False,
+        ), unittest.mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            st, _, body = self.request(
+                "POST",
+                "/api/agent/webhook/alert",
+                {"agent": {"id": "009"}, "rule": {"id": "100004"}},
+                tok,
+            )
+        self.assertEqual(st, 200)
+        self.assertEqual(body["message"], "Workflow was started")
+        self.assertEqual(captured[-1][0], "http://127.0.0.1:7700/webhook/wazuh-alert")
+        hdrs = {k.lower(): v for k, v in captured[-1][1].items()}
+        self.assertEqual(hdrs.get("x-soar-webhook-secret"), "soar-sec")
+
+        with unittest.mock.patch.dict(
+            os.environ,
+            {
+                "SOAR_FLOW_BASE_URL": "",
+                "N8N_WEBHOOK_BASE": "http://127.0.0.1:5678/",
+                "SOAR_WEBHOOK_SECRET": "",
+                "N8N_WEBHOOK_SECRET": "n8n-sec",
+            },
+            clear=False,
+        ), unittest.mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            st2, _, _ = self.request(
+                "POST",
+                "/api/agent/webhook/phishing",
+                {"agent": {"id": "009"}, "data": {"url": "https://evil.invalid"}},
+                tok,
+            )
+        self.assertEqual(st2, 200)
+        self.assertEqual(captured[-1][0], "http://127.0.0.1:5678/webhook/wazuh-phishing")
+        hdrs2 = {k.lower(): v for k, v in captured[-1][1].items()}
+        self.assertEqual(hdrs2.get("x-soar-webhook-secret"), "n8n-sec")
+
 
 if __name__ == "__main__":
     unittest.main()

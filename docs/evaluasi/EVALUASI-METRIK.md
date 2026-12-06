@@ -392,3 +392,25 @@ Pengukuran dilakukan langsung terhadap stack live `ravi-debian` (`N8N_WEBHOOK_PH
 
 Detail data pengujian mentah: `docs/evaluasi/bench-phishing-e2e-20261205.json`
 
+## 16. Evaluasi `soar-flow` (Native Rust Workflow Engine) vs `n8n` (Staging Benchmark)
+
+Sebagai tahap lanjutan modernisasi core SOAR (setelah cutover H6 `soar-agent` dan `soar-indexer-rs`), orkestrator `n8n` (Node.js + SQLite/Postgres, `455 - 472 MiB` RAM di host produksi) digantikan oleh **`soar-flow`** (fork Rust dari `z8run` dengan `--features embed-ui`, Axum + Tokio + SQLite WAL + React Flow editor).
+
+### 16.1 Perbandingan Footprint & Latensi Eksekusi (`N=30`)
+
+Pengukuran non-destruktif dilakukan terhadap container `soar-flow:fase3` (5 playbook ter-deploy via `deploy/soar-flow-setup.py`: `Deteksi Malware`, `Deteksi Phishing`, `Telegram Callback Handler`, `Proaktif Phishing (URLhaus)`, dan `SLA Eskalasi HITL`) pada jalur `POST /webhook/wazuh-alert`:
+
+| Metrik Pengukuran | Baseline `n8n` (`ravi-debian` live) | `soar-flow` Staging (`N=30`) | Selisih / Rasio |
+|---|---|---|---|
+| **Memori Idle (5 playbook ter-deploy)** | ~455 MiB (idle live) | **5,49 MiB** | Turun **~98,8%** |
+| **Memori Setelah Beban `N=30`** | ~455 - 472 MiB | **28,05 MiB** | Turun **~93,8 - 94,1%** |
+| **HTTP Webhook ACK (`N=30`, 30/30 OK)** | Sync/async Node.js event loop | Rata-rata **3,73 ms** (median **2,57 ms**, P95 **3,50 ms**, min-maks 2,17 - 35,06 ms) | Sub-4 ms P95 |
+| **Durasi Eksekusi Engine SQLite WAL (`N=30`)** | V8 isolate + JSON serialization | Rata-rata **1,10 ms** (median **1,00 ms**, P95 **1,00 ms**, min-maks 1,00 - 4,00 ms) | Sub-millisecond median |
+
+### 16.2 Runbook Shadow Mode & Cutover `ravi-debian`
+
+1. Jalankan service `soar-flow` di profile `native-core` (`docker compose --profile native-core up -d soar-flow`) pada port `127.0.0.1:7700`.
+2. Push credential dan deploy seluruh 5 workflow secara idempoten dengan `python3 deploy/soar-flow-setup.py --url http://127.0.0.1:7700 --all`.
+3. Arahkan `SOAR_FLOW_BASE_URL=http://127.0.0.1:7700`, `ORCHESTRATOR_HEALTH_URL=http://127.0.0.1:7700/healthz`, dan `SOAR_WEBHOOK_SECRET` di `.env`, lalu restart service pengonsumsi tanpa memicu ulang `n8n` dengan `docker compose up -d --no-deps fleet-monitor tg-callback-poller health-monitor` serta rebuild/restart `dashboard`.
+4. Untuk rollback cepat ke `n8n`, kosongkan `SOAR_FLOW_BASE_URL` dan `ORCHESTRATOR_HEALTH_URL` pada `.env` lalu jalankan `docker compose up -d --no-deps fleet-monitor tg-callback-poller health-monitor`.
+

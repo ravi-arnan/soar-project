@@ -439,8 +439,12 @@ def main(argv: list[str] | None = None) -> int:
         args.password
         or env.get("SOAR_FLOW_ADMIN_PASSWORD")
         or env.get("DASHBOARD_LOGIN_TOKEN")
-        or "soaradmin123!"
-    )
+        or ""
+    ).strip()
+    if not password:
+        raise SystemExit(
+            "ERROR: admin password wajib diisi via --password atau env SOAR_FLOW_ADMIN_PASSWORD"
+        )
 
     client = SoarFlowClient(base_url)
     client.authenticate(email=email, username=username, password=password)

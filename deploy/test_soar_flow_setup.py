@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import tempfile
 import unittest
 from email.message import Message
 from pathlib import Path
+from unittest.mock import patch
 
 DEPLOY_DIR = Path(__file__).resolve().parent
 REPO_ROOT = DEPLOY_DIR.parent
@@ -212,6 +214,20 @@ class SetupCliUnitTest(unittest.TestCase):
         self.assertEqual(len(client.flows), 5)
         self.assertEqual(len(client.updated_ids), 5)
         self.assertEqual(len(client.deployed), 10)
+
+    def test_main_requires_admin_password_when_not_dry_run(self) -> None:
+        mod = load_setup_module()
+        with patch.dict(
+            os.environ,
+            {
+                "SOAR_FLOW_ADMIN_PASSWORD": "",
+                "DASHBOARD_LOGIN_TOKEN": "",
+            },
+            clear=False,
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                mod.main(["--url", "http://127.0.0.1:7700", "--env-file", "/dev/null", "--all"])
+            self.assertIn("SOAR_FLOW_ADMIN_PASSWORD", str(ctx.exception))
 
 
 if __name__ == "__main__":

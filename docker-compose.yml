@@ -61,8 +61,11 @@ services:
     env_file:
       - .env
     environment:
-      - N8N_WEBHOOK=http://127.0.0.1:5678/webhook/tg-callback
+      - N8N_WEBHOOK=${N8N_WEBHOOK:-http://127.0.0.1:5678/webhook/tg-callback}
+      - SOAR_FLOW_BASE_URL=${SOAR_FLOW_BASE_URL:-}
+      - SOAR_FLOW_WEBHOOK_URL=${SOAR_FLOW_WEBHOOK_URL:-}
       - N8N_WEBHOOK_SECRET=${N8N_WEBHOOK_SECRET:-}
+      - SOAR_WEBHOOK_SECRET=${SOAR_WEBHOOK_SECRET:-${N8N_WEBHOOK_SECRET:-}}
       - TELEGRAM_ALLOWED_CHAT_IDS=${TELEGRAM_ALLOWED_CHAT_IDS:-}
       - TELEGRAM_ALLOWED_USER_IDS=${TELEGRAM_ALLOWED_USER_IDS:-}
       - TG_POLLER_OFFSET_FILE=/state/tg-poller-offset.json
@@ -92,7 +95,9 @@ services:
       - WAZUH_ENABLED=${WAZUH_ENABLED:-true}
       - WAZUH_API_URL=${WAZUH_API_URL:-https://127.0.0.1:55000}
       - WAZUH_INDEXER_URL=${WAZUH_INDEXER_URL:-https://127.0.0.1:9200}
-      - N8N_HEALTH_URL=http://127.0.0.1:5678/healthz
+      - N8N_HEALTH_URL=${N8N_HEALTH_URL:-http://127.0.0.1:5678/healthz}
+      - ORCHESTRATOR_HEALTH_URL=${ORCHESTRATOR_HEALTH_URL:-}
+      - SOAR_FLOW_BASE_URL=${SOAR_FLOW_BASE_URL:-}
       - FLEET_URL=http://127.0.0.1:8080
       - DASHBOARD_URL=http://127.0.0.1:3000
       - MISP_URL=http://127.0.0.1:8090
@@ -131,7 +136,11 @@ services:
       - WAZUH_MANAGER_HOST=${WAZUH_MANAGER_HOST:-127.0.0.1}
       - WAZUH_ENABLED=${WAZUH_ENABLED:-true}
       - WAZUH_API_URL=${WAZUH_API_URL:-https://127.0.0.1:55000}
-      - N8N_HEALTH_URL=http://127.0.0.1:5678/healthz
+      - N8N_HEALTH_URL=${N8N_HEALTH_URL:-http://127.0.0.1:5678/healthz}
+      - ORCHESTRATOR_HEALTH_URL=${ORCHESTRATOR_HEALTH_URL:-}
+      - SOAR_FLOW_BASE_URL=${SOAR_FLOW_BASE_URL:-}
+      - N8N_WEBHOOK_BASE=${N8N_WEBHOOK_BASE:-http://127.0.0.1:5678}
+      - SOAR_WEBHOOK_SECRET=${SOAR_WEBHOOK_SECRET:-${N8N_WEBHOOK_SECRET:-}}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - FLEET_COMMAND_TOKEN=${FLEET_COMMAND_TOKEN}
       - FLEET_AGENT_POLL_TOKENS_JSON=${FLEET_AGENT_POLL_TOKENS_JSON}
@@ -303,7 +312,62 @@ services:
       timeout: 5s
       retries: 3
 
+  soar-flow:
+    profiles: ["native-core"]
+    build:
+      context: ./soar-flow
+      dockerfile: Dockerfile
+    image: soar-flow:latest
+    container_name: soar-flow
+    restart: unless-stopped
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      - Z8_BIND=${SOAR_FLOW_BIND_ADDR:-127.0.0.1}
+      - Z8_PORT=${SOAR_FLOW_PORT:-7700}
+      - Z8_DATA_DIR=/app/data
+      - Z8_DB_URL=sqlite:///app/data/soar-flow.db?mode=rwc
+      - Z8_JWT_SECRET=${SOAR_FLOW_JWT_SECRET:-${DASHBOARD_LOGIN_TOKEN}}
+      - Z8_EGRESS_POLICY=strict
+      - Z8_EGRESS_ALLOW=127.0.0.1,localhost,host.docker.internal
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Asia/Makassar}
+      - FLEET_API_URL=http://127.0.0.1:8080
+      - MISP_INDEX_URL=http://127.0.0.1:8090
+      - ALERT_LOG_URL=http://127.0.0.1:8091
+      - SOAR_WEBHOOK_SECRET=${SOAR_WEBHOOK_SECRET:-${N8N_WEBHOOK_SECRET:-}}
+      - N8N_WEBHOOK_SECRET=${N8N_WEBHOOK_SECRET:-}
+      - FLEET_COMMAND_TOKEN=${FLEET_COMMAND_TOKEN}
+      - ALERT_LOG_TOKEN=${ALERT_LOG_TOKEN:-}
+      - MISP_API_TOKEN=${MISP_API_TOKEN:-}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - VIRUSTOTAL_API_KEY=${VIRUSTOTAL_API_KEY:-${VT_API_KEY:-}}
+      - GSB_API_KEY=${GSB_API_KEY:-}
+      - URLSCAN_API_KEY=${URLSCAN_API_KEY:-}
+      - MALWAREBAZAAR_API_KEY=${MALWAREBAZAAR_API_KEY:-}
+      - OTX_API_KEY=${OTX_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - POLLINATIONS_API_KEY=${POLLINATIONS_API_KEY:-}
+      - EXPERIENTIAL_API_KEY=${EXPERIENTIAL_API_KEY:-}
+    volumes:
+      - soar_flow_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${Z8_PORT:-7700}/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
 volumes:
   n8n_data:
   health_state:
   soar_indexer_data:
+  soar_flow_data:

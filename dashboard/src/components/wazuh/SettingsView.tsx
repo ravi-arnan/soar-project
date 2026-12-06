@@ -116,6 +116,7 @@ export function SettingsView({
   };
 
   const isNativeCore = health?.wazuh_enabled === false;
+  const isSoarFlow = health?.orchestrator_engine === 'soar-flow';
   const indexerOk = isNativeCore ? !!health?.indexer : !!health?.wazuh_api;
 
   const components: ComponentResource[] = [
@@ -158,13 +159,13 @@ export function SettingsView({
           port: ':1514, :55000',
         },
     {
-      name: 'n8n Orchestrator (Otak SOAR)',
+      name: isSoarFlow ? 'soar-flow Orchestrator (Rust)' : 'n8n Orchestrator (Otak SOAR)',
       category: 'orchestration',
       role: 'Eksekusi playbook insiden, evaluasi matriks otonomi, koroborasi VT/MB, dan callback Telegram',
-      ...resolveMem(['n8n']),
+      ...resolveMem(isSoarFlow ? ['soar-flow', 'n8n'] : ['n8n', 'soar-flow']),
       status: health?.n8n ? 'Online' : 'Offline',
       isOk: !!health?.n8n,
-      port: ':5678',
+      port: isSoarFlow ? ':7700' : ':5678',
     },
     {
       name: 'Fleet Web Dashboard (Next.js Standalone)',
@@ -227,7 +228,7 @@ export function SettingsView({
     { method: 'GET', path: '/api/auth/mfa/setup', desc: 'Status TOTP Authenticator & recovery code akun' },
     { method: 'POST', path: '/api/auth/mfa/verify', desc: 'Verifikasi TOTP Authenticator / recovery code' },
     { method: 'POST', path: '/api/commands', desc: 'Karantina, scan, dan mitigasi aktif' },
-    { method: 'POST', path: '/webhook-log', desc: 'Node n8n Log ke Fleet menulis alert' },
+    { method: 'POST', path: '/webhook-log', desc: isSoarFlow ? 'Node soar-flow Log ke Fleet menulis alert' : 'Node n8n Log ke Fleet menulis alert' },
   ];
 
   return (
@@ -479,7 +480,7 @@ export function SettingsView({
                 <span>Backend endpoints</span>
               </span>
             }
-            subtitle="Dashboard rewrite /api/* ke fleet-monitor :8080, Webhook n8n di :5678"
+            subtitle={`Dashboard rewrite /api/* ke fleet-monitor :8080, Webhook ${isSoarFlow ? 'soar-flow di :7700' : 'n8n di :5678'}`}
             accentColor="#006BB4"
             bodyClassName="p-0"
           >

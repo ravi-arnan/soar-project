@@ -134,6 +134,31 @@ class TestTgCallbackPoller(unittest.TestCase):
         self.assertEqual(count, 0)
         self.assertFalse(failed)
 
+    def test_resolve_webhook_url_and_secret_precedence(self):
+        self.assertEqual(
+            poller._resolve_webhook_url({}),
+            "http://127.0.0.1:5678/webhook/tg-callback",
+        )
+        self.assertEqual(
+            poller._resolve_webhook_url({"SOAR_FLOW_BASE_URL": "http://127.0.0.1:7700/"}),
+            "http://127.0.0.1:7700/webhook/tg-callback",
+        )
+        self.assertEqual(
+            poller._resolve_webhook_url({
+                "SOAR_FLOW_BASE_URL": "http://127.0.0.1:7700",
+                "SOAR_FLOW_WEBHOOK_URL": "http://127.0.0.1:7700/custom-cb",
+            }),
+            "http://127.0.0.1:7700/custom-cb",
+        )
+        self.assertEqual(
+            poller._resolve_webhook_secret({"SOAR_WEBHOOK_SECRET": "sec1", "N8N_WEBHOOK_SECRET": "sec2"}),
+            "sec1",
+        )
+        self.assertEqual(
+            poller._resolve_webhook_secret({"N8N_WEBHOOK_SECRET": "sec2"}),
+            "sec2",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
