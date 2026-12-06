@@ -1260,12 +1260,19 @@ class WazuhCutoverTahap3Tests(_ApiTestCase):
 
         url3, engine3 = fleet_monitor._resolve_orchestrator_health_cfg(
             {
-                "ORCHESTRATOR_HEALTH_URL": "http://127.0.0.1:7700/healthz",
+                "ORCHESTRATOR_HEALTH_URL": "http://127.0.0.1:17700/healthz",
+                "ORCHESTRATOR_ENGINE": "soar-flow",
                 "N8N_HEALTH_URL": "http://127.0.0.1:5678/healthz",
             }
         )
-        self.assertEqual(url3, "http://127.0.0.1:7700/healthz")
+        self.assertEqual(url3, "http://127.0.0.1:17700/healthz")
         self.assertEqual(engine3, "soar-flow")
+
+        url4, engine4 = fleet_monitor._resolve_orchestrator_health_cfg(
+            {"ORCHESTRATOR_HEALTH_URL": "http://127.0.0.1:7700/healthz"}
+        )
+        self.assertEqual(url4, "http://127.0.0.1:7700/healthz")
+        self.assertEqual(engine4, "n8n")
 
     def test_agent_webhook_relay_routes_soar_flow_and_falls_back_to_n8n(self):
         tok = fleet_monitor.FLEET_COMMAND_TOKEN
@@ -1318,7 +1325,7 @@ class WazuhCutoverTahap3Tests(_ApiTestCase):
             {
                 "SOAR_FLOW_BASE_URL": "",
                 "N8N_WEBHOOK_BASE": "http://127.0.0.1:5678/",
-                "SOAR_WEBHOOK_SECRET": "",
+                "SOAR_WEBHOOK_SECRET": "soar-sec-left-in-env",
                 "N8N_WEBHOOK_SECRET": "n8n-sec",
             },
             clear=False,

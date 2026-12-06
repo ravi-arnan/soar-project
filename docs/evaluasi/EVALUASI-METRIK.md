@@ -1,7 +1,7 @@
 # Evaluasi Kuantitatif Sistem SOAR
 
 Pengukuran **data nyata** dari sistem live untuk membuktikan klaim efektivitas — bukan estimasi.
-Proyek: *Implementasi Sistem SOAR Open-Source Berbasis n8n… (Studi Kasus: CV Bali Handmade)* — Ravi Arnan Irianto (2305551076).
+Proyek: *Rancang Bangun Sistem SOAR Ringan Berbasis Rust untuk Deteksi dan Respons Ancaman Malware dan Phishing dengan Mitigasi Aktif Human-in-the-Loop (Studi Kasus: CV Bali Handmade)* - Ravi Arnan Irianto (2305551076).
 
 ## 1. Tujuan & metrik
 
@@ -409,8 +409,8 @@ Pengukuran non-destruktif dilakukan terhadap container `soar-flow:fase3` (5 play
 
 ### 16.2 Runbook Shadow Mode & Cutover `ravi-debian`
 
-1. Jalankan service `soar-flow` di profile `native-core` (`docker compose --profile native-core up -d soar-flow`) pada port `127.0.0.1:7700`.
-2. Push credential dan deploy seluruh 5 workflow secara idempoten dengan `python3 deploy/soar-flow-setup.py --url http://127.0.0.1:7700 --all`.
-3. Arahkan `SOAR_FLOW_BASE_URL=http://127.0.0.1:7700`, `ORCHESTRATOR_HEALTH_URL=http://127.0.0.1:7700/healthz`, dan `SOAR_WEBHOOK_SECRET` di `.env`, lalu restart service pengonsumsi tanpa memicu ulang `n8n` dengan `docker compose up -d --no-deps fleet-monitor tg-callback-poller health-monitor` serta rebuild/restart `dashboard`.
-4. Untuk rollback cepat ke `n8n`, kosongkan `SOAR_FLOW_BASE_URL` dan `ORCHESTRATOR_HEALTH_URL` pada `.env` lalu jalankan `docker compose up -d --no-deps fleet-monitor tg-callback-poller health-monitor`.
+1. Pastikan source fork `soar-flow` tersedia di host (`git clone https://github.com/ravi-arnan/soar-flow.git soar-flow` bila checkout baru), lalu jalankan service `soar-flow` di profile `native-core` (`docker compose --profile native-core up -d soar-flow`) pada port `127.0.0.1:7700`.
+2. Nonaktifkan workflow `SLA Eskalasi HITL` dan `Proaktif Phishing (URLhaus)` di `n8n` terlebih dahulu agar tidak mengirim eskalasi/ringkasan ganda saat shadow mode, lalu push credential dan deploy seluruh 5 workflow ke `soar-flow` dengan `python3 deploy/soar-flow-setup.py --url http://127.0.0.1:7700 --all` (single-owner SLA ada pada `soar-flow`).
+3. Arahkan `SOAR_FLOW_BASE_URL=http://127.0.0.1:7700`, `ORCHESTRATOR_HEALTH_URL=http://127.0.0.1:7700/healthz`, `ORCHESTRATOR_ENGINE=soar-flow`, dan `SOAR_WEBHOOK_SECRET` di `.env`, lalu restart service pengonsumsi tanpa memicu ulang `n8n` dengan `docker compose up -d --no-deps fleet-monitor tg-callback-poller health-monitor` serta rebuild/restart `dashboard`.
+4. Untuk rollback cepat ke `n8n`, hentikan atau un-deploy jadwal SLA di `soar-flow`, aktifkan kembali jadwal `SLA Eskalasi HITL` dan `Proaktif Phishing (URLhaus)` di `n8n`, kosongkan `SOAR_FLOW_BASE_URL`, `SOAR_FLOW_WEBHOOK_URL`, `ORCHESTRATOR_HEALTH_URL`, dan `ORCHESTRATOR_ENGINE` pada `.env`, lalu jalankan `docker compose up -d --no-deps fleet-monitor tg-callback-poller health-monitor`.
 

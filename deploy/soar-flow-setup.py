@@ -354,7 +354,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--url",
         default=None,
-        help="soar-flow base URL (default: SOAR_FLOW_URL or http://127.0.0.1:7700)",
+        help="soar-flow base URL (default: SOAR_FLOW_URL, SOAR_FLOW_BASE_URL, or http://127.0.0.1:7700)",
     )
     parser.add_argument(
         "--env-file",
@@ -404,7 +404,12 @@ def main(argv: list[str] | None = None) -> int:
     workflows_dir = Path(args.workflows_dir)
     docs = load_workflow_docs(workflows_dir)
 
-    base_url = (args.url or env.get("SOAR_FLOW_URL") or "http://127.0.0.1:7700").rstrip("/")
+    base_url = (
+        args.url
+        or env.get("SOAR_FLOW_URL")
+        or env.get("SOAR_FLOW_BASE_URL")
+        or "http://127.0.0.1:7700"
+    ).rstrip("/")
     do_vault = args.all or args.push_vault
     do_import = args.all or args.import_workflows
     do_deploy = args.all or args.deploy

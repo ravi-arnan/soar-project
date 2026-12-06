@@ -162,7 +162,7 @@ export function SettingsView({
       name: isSoarFlow ? 'soar-flow Orchestrator (Rust)' : 'n8n Orchestrator (Otak SOAR)',
       category: 'orchestration',
       role: 'Eksekusi playbook insiden, evaluasi matriks otonomi, koroborasi VT/MB, dan callback Telegram',
-      ...resolveMem(isSoarFlow ? ['soar-flow', 'n8n'] : ['n8n', 'soar-flow']),
+      ...resolveMem(isSoarFlow ? ['soar-flow'] : ['n8n']),
       status: health?.n8n ? 'Online' : 'Offline',
       isOk: !!health?.n8n,
       port: isSoarFlow ? ':7700' : ':5678',

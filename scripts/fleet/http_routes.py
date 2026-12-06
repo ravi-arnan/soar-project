@@ -1766,19 +1766,26 @@ def _post_agent_webhook_relay(h, path, fm):
         h._unauthorized()
         return
     hook_slug = "wazuh-phishing" if path.endswith("/phishing") else "wazuh-alert"
-    orchestrator_base = (
+    soar_flow_base = (
         getattr(fm, "SOAR_FLOW_BASE_URL", None)
         or os.environ.get("SOAR_FLOW_BASE_URL", "").strip()
+    )
+    use_soar_flow = bool(soar_flow_base)
+    orchestrator_base = (
+        soar_flow_base
         or getattr(fm, "N8N_WEBHOOK_BASE", None)
         or os.environ.get("N8N_WEBHOOK_BASE", "").strip()
         or "http://127.0.0.1:5678"
     ).rstrip("/")
     target_url = f"{orchestrator_base}/webhook/{hook_slug}"
     fwd_headers = {"Content-Type": "application/json"}
-    wh_secret = (
-        os.environ.get("SOAR_WEBHOOK_SECRET", "").strip()
-        or os.environ.get("N8N_WEBHOOK_SECRET", "").strip()
-    )
+    if use_soar_flow:
+        wh_secret = (
+            os.environ.get("SOAR_WEBHOOK_SECRET", "").strip()
+            or os.environ.get("N8N_WEBHOOK_SECRET", "").strip()
+        )
+    else:
+        wh_secret = os.environ.get("N8N_WEBHOOK_SECRET", "").strip()
     if wh_secret:
         fwd_headers["X-SOAR-Webhook-Secret"] = wh_secret
     req = urllib.request.Request(

@@ -229,6 +229,21 @@ class SetupCliUnitTest(unittest.TestCase):
                 mod.main(["--url", "http://127.0.0.1:7700", "--env-file", "/dev/null", "--all"])
             self.assertIn("SOAR_FLOW_ADMIN_PASSWORD", str(ctx.exception))
 
+    def test_dry_run_prefers_soar_flow_base_url_fallback(self) -> None:
+        mod = load_setup_module()
+        with patch.dict(
+            os.environ,
+            {
+                "SOAR_FLOW_URL": "",
+                "SOAR_FLOW_BASE_URL": "http://127.0.0.1:17700/",
+            },
+            clear=False,
+        ), patch("builtins.print") as mock_print:
+            rc = mod.main(["--env-file", "/dev/null", "--dry-run"])
+        self.assertEqual(rc, 0)
+        plan = json.loads(mock_print.call_args.args[0])
+        self.assertEqual(plan["url"], "http://127.0.0.1:17700")
+
 
 if __name__ == "__main__":
     unittest.main()

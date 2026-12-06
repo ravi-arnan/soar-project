@@ -97,6 +97,7 @@ services:
       - WAZUH_INDEXER_URL=${WAZUH_INDEXER_URL:-https://127.0.0.1:9200}
       - N8N_HEALTH_URL=${N8N_HEALTH_URL:-http://127.0.0.1:5678/healthz}
       - ORCHESTRATOR_HEALTH_URL=${ORCHESTRATOR_HEALTH_URL:-}
+      - ORCHESTRATOR_ENGINE=${ORCHESTRATOR_ENGINE:-}
       - SOAR_FLOW_BASE_URL=${SOAR_FLOW_BASE_URL:-}
       - FLEET_URL=http://127.0.0.1:8080
       - DASHBOARD_URL=http://127.0.0.1:3000
@@ -138,6 +139,7 @@ services:
       - WAZUH_API_URL=${WAZUH_API_URL:-https://127.0.0.1:55000}
       - N8N_HEALTH_URL=${N8N_HEALTH_URL:-http://127.0.0.1:5678/healthz}
       - ORCHESTRATOR_HEALTH_URL=${ORCHESTRATOR_HEALTH_URL:-}
+      - ORCHESTRATOR_ENGINE=${ORCHESTRATOR_ENGINE:-}
       - SOAR_FLOW_BASE_URL=${SOAR_FLOW_BASE_URL:-}
       - N8N_WEBHOOK_BASE=${N8N_WEBHOOK_BASE:-http://127.0.0.1:5678}
       - SOAR_WEBHOOK_SECRET=${SOAR_WEBHOOK_SECRET:-${N8N_WEBHOOK_SECRET:-}}
@@ -312,6 +314,7 @@ services:
       timeout: 5s
       retries: 3
 
+  # External fork repo (clone to ./soar-flow from https://github.com/ravi-arnan/soar-flow.git before building native-core)
   soar-flow:
     profiles: ["native-core"]
     build:

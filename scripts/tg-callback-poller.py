@@ -18,6 +18,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+def _is_soar_flow_target(environ=None):
+    env = os.environ if environ is None else environ
+    return bool(
+        env.get("SOAR_FLOW_WEBHOOK_URL", "").strip()
+        or env.get("SOAR_FLOW_BASE_URL", "").strip()
+    )
+
+
 def _resolve_webhook_url(environ=None):
     env = os.environ if environ is None else environ
     explicit = env.get("SOAR_FLOW_WEBHOOK_URL", "").strip()
@@ -31,10 +39,12 @@ def _resolve_webhook_url(environ=None):
 
 def _resolve_webhook_secret(environ=None):
     env = os.environ if environ is None else environ
-    return (
-        env.get("SOAR_WEBHOOK_SECRET", "").strip()
-        or env.get("N8N_WEBHOOK_SECRET", "").strip()
-    )
+    if _is_soar_flow_target(env):
+        return (
+            env.get("SOAR_WEBHOOK_SECRET", "").strip()
+            or env.get("N8N_WEBHOOK_SECRET", "").strip()
+        )
+    return env.get("N8N_WEBHOOK_SECRET", "").strip()
 
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()

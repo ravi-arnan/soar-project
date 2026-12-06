@@ -151,8 +151,20 @@ class TestTgCallbackPoller(unittest.TestCase):
             "http://127.0.0.1:7700/custom-cb",
         )
         self.assertEqual(
-            poller._resolve_webhook_secret({"SOAR_WEBHOOK_SECRET": "sec1", "N8N_WEBHOOK_SECRET": "sec2"}),
+            poller._resolve_webhook_secret({
+                "SOAR_FLOW_BASE_URL": "http://127.0.0.1:7700",
+                "SOAR_WEBHOOK_SECRET": "sec1",
+                "N8N_WEBHOOK_SECRET": "sec2",
+            }),
             "sec1",
+        )
+        self.assertEqual(
+            poller._resolve_webhook_secret({
+                "SOAR_FLOW_BASE_URL": "",
+                "SOAR_WEBHOOK_SECRET": "sec1",
+                "N8N_WEBHOOK_SECRET": "sec2",
+            }),
+            "sec2",
         )
         self.assertEqual(
             poller._resolve_webhook_secret({"N8N_WEBHOOK_SECRET": "sec2"}),

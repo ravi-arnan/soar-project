@@ -605,6 +605,7 @@ def _resolve_orchestrator_health_cfg(environ=None):
     explicit_health = env.get("ORCHESTRATOR_HEALTH_URL", "").strip()
     soar_flow_base = env.get("SOAR_FLOW_BASE_URL", "").strip()
     n8n_health = env.get("N8N_HEALTH_URL", "").strip()
+    explicit_engine = env.get("ORCHESTRATOR_ENGINE", "").strip().lower()
 
     if explicit_health:
         url = explicit_health
@@ -615,8 +616,12 @@ def _resolve_orchestrator_health_cfg(environ=None):
     else:
         url = "http://127.0.0.1:5678/healthz"
 
-    is_soar_flow = bool(soar_flow_base) or (":7700" in url) or ("soar-flow" in url)
-    engine = "soar-flow" if is_soar_flow else "n8n"
+    if explicit_engine in ("soar-flow", "n8n"):
+        engine = explicit_engine
+    elif soar_flow_base:
+        engine = "soar-flow"
+    else:
+        engine = "n8n"
     return url, engine
 
 
