@@ -1341,6 +1341,42 @@ class WazuhCutoverTahap3Tests(_ApiTestCase):
         hdrs2 = {k.lower(): v for k, v in captured[-1][1].items()}
         self.assertEqual(hdrs2.get("x-soar-webhook-secret"), "n8n-sec")
 
+    def test_post_seen_peek_does_not_mutate_until_commit(self):
+        tok = fleet_monitor.FLEET_COMMAND_TOKEN
+        fleet_monitor.SEEN.clear()
+        st1, _, b1 = self.request(
+            "POST",
+            "/api/seen",
+            {"key": "proaktif|https://example.invalid/a", "window_secs": 3600, "peek": True},
+            tok,
+        )
+        self.assertEqual(st1, 200)
+        self.assertFalse(b1["duplicate"])
+        st2, _, b2 = self.request(
+            "POST",
+            "/api/seen",
+            {"key": "proaktif|https://example.invalid/a", "window_secs": 3600, "peek": True},
+            tok,
+        )
+        self.assertEqual(st2, 200)
+        self.assertFalse(b2["duplicate"])
+        st3, _, b3 = self.request(
+            "POST",
+            "/api/seen",
+            {"key": "proaktif|https://example.invalid/a", "window_secs": 3600},
+            tok,
+        )
+        self.assertEqual(st3, 200)
+        self.assertFalse(b3["duplicate"])
+        st4, _, b4 = self.request(
+            "POST",
+            "/api/seen",
+            {"key": "proaktif|https://example.invalid/a", "window_secs": 3600, "peek": True},
+            tok,
+        )
+        self.assertEqual(st4, 200)
+        self.assertTrue(b4["duplicate"])
+
 
 if __name__ == "__main__":
     unittest.main()

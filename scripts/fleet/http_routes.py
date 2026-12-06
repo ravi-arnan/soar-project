@@ -703,6 +703,7 @@ def _post_seen(h, fm):
         except (TypeError, ValueError):
             window = 300
         window = max(10, min(window, 3600))
+        peek = bool(j.get("peek", False))
         now = time.time()
         with _fleet_locks.SEEN_LOCK:
             for k in [k for k, ts in list(fm.SEEN.items()) if now - ts > window]:
@@ -710,7 +711,8 @@ def _post_seen(h, fm):
             if key in fm.SEEN:
                 dup = True
             else:
-                fm.SEEN[key] = now
+                if not peek:
+                    fm.SEEN[key] = now
                 dup = False
         h._json(200, {"duplicate": dup})
     except Exception as e:
