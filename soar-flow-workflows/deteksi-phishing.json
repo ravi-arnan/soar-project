@@ -1,0 +1,370 @@
+{
+  "z8run_version": "0.2.0",
+  "export_format": 1,
+  "flow": {
+    "name": "Deteksi Phishing",
+    "description": "Ekstrak alert URL phishing, deduplikasi, enrichment GSB dan URLScan, evaluasi confidence matrix, auto sinkhole atau HITL Telegram.",
+    "version": "1.0.0",
+    "canvas_nodes": [
+      {
+        "id": "wh_phish",
+        "type": "z8Node",
+        "position": { "x": 40, "y": 240 },
+        "data": {
+          "label": "Webhook Phishing",
+          "type": "webhook-trigger",
+          "category": "input",
+          "icon": "Webhook",
+          "config": {
+            "method": "POST",
+            "path": "/wazuh-phishing",
+            "authType": "none",
+            "authToken": "",
+            "responseMode": "onReceived"
+          },
+          "status": "idle",
+          "inputs": [],
+          "outputs": [{ "id": "output", "name": "Output", "type": "object" }]
+        }
+      },
+      {
+        "id": "extract_phish",
+        "type": "z8Node",
+        "position": { "x": 280, "y": 240 },
+        "data": {
+          "label": "Ekstrak URL Phishing",
+          "type": "soar-alert-extract",
+          "category": "security",
+          "icon": "Filter",
+          "config": {
+            "mode": "phishing",
+            "enableDedup": false,
+            "dedupWindowSecs": 600,
+            "dropDuplicate": false,
+            "maxItems": 15,
+            "fleetUrl": ""
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "malware", "name": "Malware", "type": "object" },
+            { "id": "chain", "name": "Chain", "type": "object" },
+            { "id": "phishing", "name": "Phishing", "type": "object" },
+            { "id": "duplicate", "name": "Duplicate", "type": "object" },
+            { "id": "output", "name": "Output", "type": "object" }
+          ]
+        }
+      },
+      {
+        "id": "url_dedup",
+        "type": "z8Node",
+        "position": { "x": 540, "y": 240 },
+        "data": {
+          "label": "Dedup URL",
+          "type": "soar-intel-cache",
+          "category": "security",
+          "icon": "Database",
+          "config": {
+            "operation": "url_dedup",
+            "windowSecs": 600,
+            "fleetUrl": "",
+            "mispUrl": "",
+            "urlscanWaitMs": 35000,
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "hit", "name": "Cache Hit", "type": "object" },
+            { "id": "miss", "name": "Cache Miss", "type": "object" },
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "empty", "name": "Empty", "type": "object" }
+          ]
+        }
+      },
+      {
+        "id": "enrich_phish",
+        "type": "z8Node",
+        "position": { "x": 800, "y": 240 },
+        "data": {
+          "label": "Enrich GSB & URLScan",
+          "type": "soar-intel-cache",
+          "category": "security",
+          "icon": "Database",
+          "config": {
+            "operation": "enrich_phishing",
+            "windowSecs": 600,
+            "fleetUrl": "",
+            "mispUrl": "",
+            "urlscanWaitMs": 35000,
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "hit", "name": "Cache Hit", "type": "object" },
+            { "id": "miss", "name": "Cache Miss", "type": "object" },
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "empty", "name": "Empty", "type": "object" }
+          ]
+        }
+      },
+      {
+        "id": "conf_phish",
+        "type": "z8Node",
+        "position": { "x": 1060, "y": 240 },
+        "data": {
+          "label": "Confidence Matrix Phishing",
+          "type": "soar-confidence-matrix",
+          "category": "security",
+          "icon": "ShieldCheck",
+          "config": {
+            "mode": "phishing",
+            "vtHighThreshold": 2,
+            "vtCriticalThreshold": 10,
+            "mbAutoEscalate": true,
+            "otxMinPulses": 1,
+            "useFleetConfig": false,
+            "fleetUrl": ""
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "auto", "name": "Auto AR", "type": "object" },
+            { "id": "hitl", "name": "HITL Review", "type": "object" },
+            { "id": "observe", "name": "Observe", "type": "object" }
+          ]
+        }
+      },
+      {
+        "id": "fleet_sinkhole",
+        "type": "z8Node",
+        "position": { "x": 1340, "y": 100 },
+        "data": {
+          "label": "Auto Sinkhole Domain",
+          "type": "soar-fleet-action",
+          "category": "security",
+          "icon": "Zap",
+          "config": {
+            "operation": "sinkhole",
+            "fleetUrl": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "empty", "name": "Empty", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      },
+      {
+        "id": "reg_pending_phish",
+        "type": "z8Node",
+        "position": { "x": 1340, "y": 260 },
+        "data": {
+          "label": "Register Pending HITL",
+          "type": "soar-fleet-action",
+          "category": "security",
+          "icon": "Zap",
+          "config": {
+            "operation": "register_pending",
+            "fleetUrl": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "empty", "name": "Empty", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      },
+      {
+        "id": "log_phish_observe",
+        "type": "z8Node",
+        "position": { "x": 1340, "y": 420 },
+        "data": {
+          "label": "Log Observe Phishing",
+          "type": "soar-fleet-action",
+          "category": "security",
+          "icon": "Zap",
+          "config": {
+            "operation": "log_event",
+            "fleetUrl": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "empty", "name": "Empty", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      },
+      {
+        "id": "ai_triage_phish",
+        "type": "z8Node",
+        "position": { "x": 1620, "y": 180 },
+        "data": {
+          "label": "AI Triage Phishing",
+          "type": "soar-ai-triage",
+          "category": "security",
+          "icon": "Brain",
+          "config": {
+            "useFleetConfig": true,
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "apiKey": "",
+            "baseUrl": "",
+            "fallbackProvider": "",
+            "fallbackModel": "",
+            "fallbackApiKey": "",
+            "fallbackBaseUrl": "",
+            "temperature": 0.3,
+            "maxTokens": 1500,
+            "timeout": 30000,
+            "fleetUrl": ""
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [{ "id": "output", "name": "Output", "type": "object" }]
+        }
+      },
+      {
+        "id": "log_phish",
+        "type": "z8Node",
+        "position": { "x": 1880, "y": 180 },
+        "data": {
+          "label": "Log Event Phishing",
+          "type": "soar-fleet-action",
+          "category": "security",
+          "icon": "Zap",
+          "config": {
+            "operation": "log_event",
+            "fleetUrl": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "empty", "name": "Empty", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      },
+      {
+        "id": "tg_alert_phish",
+        "type": "z8Node",
+        "position": { "x": 2140, "y": 180 },
+        "data": {
+          "label": "Notif Telegram Phishing",
+          "type": "soar-telegram-hitl",
+          "category": "security",
+          "icon": "Send",
+          "config": {
+            "operation": "send_alert",
+            "botToken": "",
+            "chatId": "",
+            "alertLogUrl": "",
+            "dryRun": false
+          },
+          "status": "idle",
+          "inputs": [{ "id": "input", "name": "Input", "type": "any" }],
+          "outputs": [
+            { "id": "output", "name": "Output", "type": "object" },
+            { "id": "error", "name": "Error", "type": "any" }
+          ]
+        }
+      }
+    ],
+    "canvas_edges": [
+      {
+        "id": "e_ph_1",
+        "source": "wh_phish",
+        "sourceHandle": "output",
+        "target": "extract_phish",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_ph_2",
+        "source": "extract_phish",
+        "sourceHandle": "phishing",
+        "target": "url_dedup",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_ph_3",
+        "source": "url_dedup",
+        "sourceHandle": "miss",
+        "target": "enrich_phish",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_ph_4",
+        "source": "enrich_phish",
+        "sourceHandle": "output",
+        "target": "conf_phish",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_ph_5",
+        "source": "conf_phish",
+        "sourceHandle": "auto",
+        "target": "fleet_sinkhole",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_ph_6",
+        "source": "conf_phish",
+        "sourceHandle": "hitl",
+        "target": "reg_pending_phish",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_ph_7",
+        "source": "conf_phish",
+        "sourceHandle": "observe",
+        "target": "log_phish_observe",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_ph_8",
+        "source": "fleet_sinkhole",
+        "sourceHandle": "output",
+        "target": "ai_triage_phish",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_ph_9",
+        "source": "reg_pending_phish",
+        "sourceHandle": "output",
+        "target": "ai_triage_phish",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_ph_10",
+        "source": "ai_triage_phish",
+        "sourceHandle": "output",
+        "target": "log_phish",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_ph_11",
+        "source": "log_phish",
+        "sourceHandle": "output",
+        "target": "tg_alert_phish",
+        "targetHandle": "input"
+      }
+    ],
+    "viewport": { "x": 0, "y": 0, "zoom": 0.65 }
+  }
+}
