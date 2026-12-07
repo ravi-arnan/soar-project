@@ -170,6 +170,23 @@ class TestTgCallbackPoller(unittest.TestCase):
             poller._resolve_webhook_secret({"N8N_WEBHOOK_SECRET": "sec2"}),
             "sec2",
         )
+        self.assertEqual(
+            poller._resolve_webhook_url({
+                "ORCHESTRATOR_ENGINE": "n8n",
+                "SOAR_FLOW_BASE_URL": "http://127.0.0.1:7700",
+                "N8N_WEBHOOK": "http://127.0.0.1:5678/webhook/tg-callback",
+            }),
+            "http://127.0.0.1:5678/webhook/tg-callback",
+        )
+        self.assertEqual(
+            poller._resolve_webhook_secret({
+                "ORCHESTRATOR_ENGINE": "n8n",
+                "SOAR_FLOW_BASE_URL": "http://127.0.0.1:7700",
+                "SOAR_WEBHOOK_SECRET": "sec1",
+                "N8N_WEBHOOK_SECRET": "sec2",
+            }),
+            "sec2",
+        )
 
 
 if __name__ == "__main__":

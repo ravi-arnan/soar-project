@@ -104,7 +104,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=${{BINARY_PATH}} --webhook ${{SERVER_URL}}/api/agent/webhook/alert --phishing-webhook ${{SERVER_URL}}/api/agent/webhook/phishing --agent-id ${{AGENT_ID}} --agent-name ${{AGENT_NAME}} --fleet-url ${{SERVER_URL}}/api/heartbeat
+ExecStart=${{BINARY_PATH}} --webhook ${{SERVER_URL}}/api/agent/webhook/alert --phishing-webhook ${{SERVER_URL}}/api/agent/webhook/phishing --agent-id ${{AGENT_ID}} --agent-name ${{AGENT_NAME}} --fleet-url ${{SERVER_URL}}/api/heartbeat --fleet-poll-token-file ${{TOKEN_DIR}}/fleet.token --scan-interval-secs 21600
 Restart=always
 RestartSec=5
 Environment=RUST_LOG=info
@@ -220,6 +220,7 @@ cat > "$PLIST_PATH" <<PLIST
     <string>--agent-name</string><string>${{AGENT_NAME}}</string>
     <string>--fleet-url</string><string>${{SERVER_URL}}/api/heartbeat</string>
     <string>--fleet-poll-token-file</string><string>${{TOKEN_DIR}}/fleet.token</string>
+    <string>--scan-interval-secs</string><string>21600</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -305,7 +306,7 @@ icacls $TokenFile /inheritance:r /grant:r "*S-1-5-18:(R)" "*S-1-5-32-544:(R)" | 
 
 Write-Host "[5/5] Mendaftarkan Scheduled Task $TaskName ..."
 $Watch = "$env:USERPROFILE\\Downloads,$env:USERPROFILE\\Desktop,$env:USERPROFILE\\Documents"
-$ArgsStr = "--webhook $ServerUrl/api/agent/webhook/alert --phishing-webhook $ServerUrl/api/agent/webhook/phishing --agent-id $AgentId --agent-name `"$AgentName`" --fleet-url $ServerUrl/api/heartbeat --fleet-poll-token-file `"$TokenFile`" --watch `"$Watch`""
+$ArgsStr = "--webhook $ServerUrl/api/agent/webhook/alert --phishing-webhook $ServerUrl/api/agent/webhook/phishing --agent-id $AgentId --agent-name `"$AgentName`" --fleet-url $ServerUrl/api/heartbeat --fleet-poll-token-file `"$TokenFile`" --watch `"$Watch`" --scan-interval-secs 21600"
 Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
 $Action = New-ScheduledTaskAction -Execute $BinPath -Argument $ArgsStr
 $Trigger1 = New-ScheduledTaskTrigger -AtStartup

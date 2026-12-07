@@ -683,6 +683,43 @@ class SocOpsTests(unittest.TestCase):
         _, vault_after = self.request("GET", "/api/quarantine?agent_id=009", token=TEST_COMMAND_TOKEN)
         self.assertEqual(vault_after["total"], 0)
 
+    def test_10_restore_by_quarantined_path_clears_quarantine_list(self):
+        orig = "/home/ravi/Downloads/qpath_restore.exe"
+        qpath = "/var/ossec/quarantine/qpath_restore.exe.1234.quar"
+        self.request(
+            "POST",
+            "/api/commands",
+            {"agent_id": "009", "action": "quarantine", "target": orig},
+            token=TEST_COMMAND_TOKEN,
+        )
+        _, poll_q = self.request("GET", "/api/commands?agent_id=009", token=TEST_POLL_TOKEN_009)
+        q_id = poll_q["commands"][0]["id"]
+        self.request(
+            "POST",
+            "/api/commands/ack",
+            {"id": q_id, "agent_id": "009", "status": "succeeded", "output": f"quarantined {orig} to {qpath}"},
+            token=TEST_POLL_TOKEN_009,
+        )
+        _, vault_mid = self.request("GET", "/api/quarantine?agent_id=009", token=TEST_COMMAND_TOKEN)
+        self.assertEqual(vault_mid["total"], 1)
+
+        self.request(
+            "POST",
+            "/api/commands",
+            {"agent_id": "009", "action": "restore", "target": qpath},
+            token=TEST_COMMAND_TOKEN,
+        )
+        _, poll_r = self.request("GET", "/api/commands?agent_id=009", token=TEST_POLL_TOKEN_009)
+        r_id = poll_r["commands"][0]["id"]
+        self.request(
+            "POST",
+            "/api/commands/ack",
+            {"id": r_id, "agent_id": "009", "status": "succeeded", "output": f"restored {qpath} to {orig}"},
+            token=TEST_POLL_TOKEN_009,
+        )
+        _, vault_done = self.request("GET", "/api/quarantine?agent_id=009", token=TEST_COMMAND_TOKEN)
+        self.assertEqual(vault_done["total"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

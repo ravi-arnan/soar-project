@@ -1768,13 +1768,23 @@ def _post_agent_webhook_relay(h, path, fm):
         h._unauthorized()
         return
     hook_slug = "wazuh-phishing" if path.endswith("/phishing") else "wazuh-alert"
+    explicit_engine = (
+        os.environ.get("ORCHESTRATOR_ENGINE", "").strip().lower()
+    )
     soar_flow_base = (
         getattr(fm, "SOAR_FLOW_BASE_URL", None)
         or os.environ.get("SOAR_FLOW_BASE_URL", "").strip()
     )
-    use_soar_flow = bool(soar_flow_base)
+    if explicit_engine == "n8n":
+        use_soar_flow = False
+    elif explicit_engine == "soar-flow":
+        use_soar_flow = True
+        if not soar_flow_base:
+            soar_flow_base = "http://127.0.0.1:7700"
+    else:
+        use_soar_flow = bool(soar_flow_base)
     orchestrator_base = (
-        soar_flow_base
+        (soar_flow_base if use_soar_flow else "")
         or getattr(fm, "N8N_WEBHOOK_BASE", None)
         or os.environ.get("N8N_WEBHOOK_BASE", "").strip()
         or "http://127.0.0.1:5678"

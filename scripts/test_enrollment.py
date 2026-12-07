@@ -182,6 +182,29 @@ class TestAgentEnrollment(unittest.TestCase):
             "192.168.1.50",
         )
 
+    def test_static_agent_revocation_persists_across_restart_reload(self):
+        from contextlib import closing
+
+        with fm._fleet_locks.STATE_LOCK:
+            fm.FLEET_AGENT_POLL_TOKENS["888"] = "static-tok-" + ("x" * 32)
+            fm.HEARTBEATS["888"] = {"id": "888", "name": "static-node", "last_seen": 9999999999}
+        fm._fleet_enroll.enroll_agent_revoke(
+            fm._db,
+            fm.FLEET_AGENT_POLL_TOKENS,
+            fm.HEARTBEATS,
+            fm.COMMANDS,
+            fm._save_state,
+            fm._valid_agent_id,
+            "888",
+            revoked_by="admin",
+        )
+        # Simulasi restart: muat ulang token static dari env lalu jalankan _load_enrolled_agents
+        with fm._fleet_locks.STATE_LOCK:
+            fm.FLEET_AGENT_POLL_TOKENS["888"] = "static-tok-" + ("x" * 32)
+        with closing(fm._db()) as conn:
+            fm._load_enrolled_agents(conn)
+        self.assertNotIn("888", fm.FLEET_AGENT_POLL_TOKENS)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -341,6 +341,38 @@ class TestScanPersistenceAndAi(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_07_lookup_misp_hash_accepts_found_key_and_sends_bearer_token(self):
+        captured = []
+
+        class _FakeResp:
+            def __init__(self, payload):
+                self._payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps(self._payload).encode("utf-8")
+
+        def fake_urlopen(req, timeout=0.8):
+            captured.append((req.full_url, {k.lower(): v for k, v in req.header_items()}))
+            return _FakeResp({"found": True, "matches": [{"event_info": "LummaStealer"}]})
+
+        with (
+            mock.patch.dict(os.environ, {"MISP_API_TOKEN": "misp-tok-123"}, clear=False),
+            mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
+        ):
+            hit = fm._fleet_scan.lookup_misp_hash("a" * 64, "http://127.0.0.1:8090/lookup")
+        self.assertEqual(hit, {"hit": True, "event_info": "LummaStealer"})
+        self.assertEqual(captured[0][1].get("authorization"), "Bearer misp-tok-123")
+
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResp({"found": False, "matches": []})):
+            miss = fm._fleet_scan.lookup_misp_hash("b" * 64, "http://127.0.0.1:8090/lookup")
+        self.assertEqual(miss, {"hit": False})
+
 
 if __name__ == "__main__":
     unittest.main()

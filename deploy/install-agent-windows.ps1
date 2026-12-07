@@ -72,7 +72,9 @@ icacls $TOKEN_FILE /inheritance:r /grant:r "*S-1-5-18:(R)" "*S-1-5-32-544:(R)" |
 [Environment]::SetEnvironmentVariable("SOAR_FLEET_POLL_TOKEN", $null, "Machine")
 
 Write-Host "[4/5] Buat Scheduled Task $TASK_NAME (SYSTEM, AtStartup+AtLogOn)"
-$ARGS = "--webhook http://${SERVER}:5678/webhook/wazuh-alert --phishing-webhook http://${SERVER}:5678/webhook/wazuh-phishing --agent-id $AGENT_ID --agent-name `"$AGENT_NAME`" --fleet-url http://${SERVER}:8080/api/heartbeat --fleet-poll-token-file `"$TOKEN_FILE`" --watch `"$WATCH`" --scan-interval-secs $SCAN_INTERVAL"
+$WEBHOOK_ALERT = if ($env:SOAR_WEBHOOK_URL) { $env:SOAR_WEBHOOK_URL } else { "http://${SERVER}:8080/api/agent/webhook/alert" }
+$WEBHOOK_PHISH = if ($env:SOAR_PHISHING_WEBHOOK_URL) { $env:SOAR_PHISHING_WEBHOOK_URL } else { "http://${SERVER}:8080/api/agent/webhook/phishing" }
+$ARGS = "--webhook $WEBHOOK_ALERT --phishing-webhook $WEBHOOK_PHISH --agent-id $AGENT_ID --agent-name `"$AGENT_NAME`" --fleet-url http://${SERVER}:8080/api/heartbeat --fleet-poll-token-file `"$TOKEN_FILE`" --watch `"$WATCH`" --scan-interval-secs $SCAN_INTERVAL"
 $action = New-ScheduledTaskAction -Execute $LOCAL_PATH -Argument $ARGS
 $triggerStartup = New-ScheduledTaskTrigger -AtStartup
 $triggerLogon = New-ScheduledTaskTrigger -AtLogOn

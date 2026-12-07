@@ -145,6 +145,13 @@
         "targetHandle": "input"
       },
       {
+        "id": "e_pro_2_err",
+        "source": "fetch_urlhaus",
+        "sourceHandle": "error",
+        "target": "tg_summary",
+        "targetHandle": "input"
+      },
+      {
         "id": "e_pro_3",
         "source": "parse_csv",
         "sourceHandle": "output",

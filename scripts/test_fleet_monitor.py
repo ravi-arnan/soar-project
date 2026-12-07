@@ -4,6 +4,7 @@ import os
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from http.server import HTTPServer
 from pathlib import Path
@@ -1274,6 +1275,16 @@ class WazuhCutoverTahap3Tests(_ApiTestCase):
         self.assertEqual(url4, "http://127.0.0.1:7700/healthz")
         self.assertEqual(engine4, "n8n")
 
+        url5, engine5 = fleet_monitor._resolve_orchestrator_health_cfg(
+            {
+                "ORCHESTRATOR_ENGINE": "n8n",
+                "SOAR_FLOW_BASE_URL": "http://127.0.0.1:7700/",
+                "N8N_HEALTH_URL": "http://127.0.0.1:5678/healthz",
+            }
+        )
+        self.assertEqual(url5, "http://127.0.0.1:5678/healthz")
+        self.assertEqual(engine5, "n8n")
+
     def test_agent_webhook_relay_routes_soar_flow_and_falls_back_to_n8n(self):
         tok = fleet_monitor.FLEET_COMMAND_TOKEN
         real_urlopen = urlopen
@@ -1376,6 +1387,22 @@ class WazuhCutoverTahap3Tests(_ApiTestCase):
         )
         self.assertEqual(st4, 200)
         self.assertTrue(b4["duplicate"])
+
+    def test_main_starts_indexer_worker_when_sync_enabled(self):
+        fake_server = unittest.mock.MagicMock()
+        with (
+            unittest.mock.patch.object(fleet_monitor, "_validate_runtime_secrets"),
+            unittest.mock.patch.object(fleet_monitor, "_load_state"),
+            unittest.mock.patch.object(fleet_monitor, "_vt_cache_load"),
+            unittest.mock.patch.object(fleet_monitor, "_event_store_init"),
+            unittest.mock.patch.object(fleet_monitor, "_event_store_prune"),
+            unittest.mock.patch.object(fleet_monitor, "_soar_indexer_sync_enabled", return_value=True),
+            unittest.mock.patch.object(fleet_monitor, "_start_indexer_worker") as mock_worker,
+            unittest.mock.patch.object(fleet_monitor, "ThreadingHTTPServer", return_value=fake_server),
+        ):
+            fleet_monitor.main()
+        mock_worker.assert_called_once()
+        fake_server.serve_forever.assert_called_once()
 
 
 if __name__ == "__main__":

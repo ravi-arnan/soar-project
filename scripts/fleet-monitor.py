@@ -607,21 +607,25 @@ def _resolve_orchestrator_health_cfg(environ=None):
     n8n_health = env.get("N8N_HEALTH_URL", "").strip()
     explicit_engine = env.get("ORCHESTRATOR_ENGINE", "").strip().lower()
 
-    if explicit_health:
-        url = explicit_health
-    elif soar_flow_base:
-        url = f"{soar_flow_base.rstrip('/')}/healthz"
-    elif n8n_health:
-        url = n8n_health
-    else:
-        url = "http://127.0.0.1:5678/healthz"
-
     if explicit_engine in ("soar-flow", "n8n"):
         engine = explicit_engine
     elif soar_flow_base:
         engine = "soar-flow"
     else:
         engine = "n8n"
+
+    if explicit_health:
+        url = explicit_health
+    elif explicit_engine == "n8n":
+        url = n8n_health or "http://127.0.0.1:5678/healthz"
+    elif soar_flow_base:
+        url = f"{soar_flow_base.rstrip('/')}/healthz"
+    elif explicit_engine == "soar-flow":
+        url = "http://127.0.0.1:7700/healthz"
+    elif n8n_health:
+        url = n8n_health
+    else:
+        url = "http://127.0.0.1:5678/healthz"
     return url, engine
 
 
@@ -1118,6 +1122,14 @@ def _event_store_init():
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_enrolled_poll_token ON enrolled_agents(poll_token)"
+            )
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS revoked_agents (
+                    agent_id TEXT PRIMARY KEY,
+                    revoked_at TEXT NOT NULL,
+                    revoked_by TEXT,
+                    reason TEXT
+                )"""
             )
             _load_enrolled_agents(conn)
             conn.execute(
@@ -2739,7 +2751,11 @@ def _replay_pending_sync(limit=50):
 def _indexer_push_worker():
     backoff = 1
     while True:
-        ev = _INDEXER_PUSH_QUEUE.get()
+        try:
+            ev = _INDEXER_PUSH_QUEUE.get(timeout=30)
+        except queue.Empty:
+            _replay_pending_sync(limit=50)
+            continue
         try:
             ok = _indexer_push_event(ev)
             if ok:
@@ -2755,13 +2771,17 @@ def _indexer_push_worker():
             _INDEXER_PUSH_QUEUE.task_done()
 
 
-def _enqueue_indexer_push(ev):
-    _mark_pending_sync(ev.get("id"))
+def _start_indexer_worker():
     global _INDEXER_WORKER_STARTED
     with _INDEXER_WORKER_LOCK:
         if not _INDEXER_WORKER_STARTED:
             threading.Thread(target=_indexer_push_worker, daemon=True).start()
             _INDEXER_WORKER_STARTED = True
+
+
+def _enqueue_indexer_push(ev):
+    _mark_pending_sync(ev.get("id"))
+    _start_indexer_worker()
     try:
         _INDEXER_PUSH_QUEUE.put_nowait(ev)
     except queue.Full:
@@ -2969,6 +2989,8 @@ def main():
     _vt_cache_load()
     _event_store_init()
     _event_store_prune()
+    if _soar_indexer_sync_enabled():
+        _start_indexer_worker()
     server = ThreadingHTTPServer((bind, port), Handler)
     wazuh_info = cfg["wazuh_url"] if _wazuh_enabled() else "disabled (WAZUH_ENABLED=false)"
     print(

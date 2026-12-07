@@ -45,6 +45,12 @@ def load_enrolled_agents(conn, poll_tokens, valid_agent_id_fn, min_secret_len):
             print(f"enrolled agents dimuat dari database: {count} agent", flush=True)
     except Exception as e:
         print(f"gagal memuat enrolled agents dari database: {e}", flush=True)
+    try:
+        rev_rows = conn.execute("SELECT agent_id FROM revoked_agents").fetchall()
+        for row in rev_rows:
+            poll_tokens.pop(str(row[0]).strip(), None)
+    except Exception:
+        pass
 
 
 def enroll_request_create(
@@ -137,7 +143,7 @@ def enroll_claim_status(db_fn, hash_api_key_fn, ts_epoch_fn, req_id, claim_secre
     poll_token = None
     if req["status"] == "approved" and req.get("poll_token") and not req.get("token_claimed_at"):
         updated_epoch = ts_epoch_fn(req.get("updated_at") or req.get("created_at"))
-        if not updated_epoch or (time.time() - updated_epoch <= 900):
+        if updated_epoch and (time.time() - updated_epoch <= 900):
             poll_token = req["poll_token"]
             now_iso = datetime.now(WITA).isoformat()
             with closing(db_fn()) as conn, conn:
@@ -145,10 +151,22 @@ def enroll_claim_status(db_fn, hash_api_key_fn, ts_epoch_fn, req_id, claim_secre
                     "UPDATE agent_enrollment_requests SET poll_token = NULL, token_claimed_at = ? WHERE id = ?",
                     (now_iso, req["id"]),
                 )
+    agent_name = f"agent-{req.get('hostname')}"
+    if req.get("agent_id"):
+        try:
+            with closing(db_fn()) as conn:
+                erow = conn.execute(
+                    "SELECT name FROM enrolled_agents WHERE agent_id = ?",
+                    (req.get("agent_id"),),
+                ).fetchone()
+                if erow and erow[0]:
+                    agent_name = str(erow[0])
+        except Exception:
+            pass
     return {
         "status": req["status"],
         "agent_id": req.get("agent_id"),
-        "agent_name": f"agent-{req.get('hostname')}",
+        "agent_name": agent_name,
         "poll_token": poll_token,
     }, 200, None
 
@@ -246,6 +264,10 @@ def enroll_request_approve(
             VALUES (?, ?, ?, ?, ?, ?, ?, 'active')""",
             (agent_id, row["hostname"], agent_name, poll_token, row["os"], row["ip"], now_iso),
         )
+        try:
+            conn.execute("DELETE FROM revoked_agents WHERE agent_id = ?", (agent_id,))
+        except Exception:
+            pass
 
         conn.execute(
             """UPDATE agent_enrollment_requests
@@ -338,6 +360,14 @@ def enroll_agent_revoke(
             )
             if cur.rowcount > 0:
                 found = True
+            try:
+                conn.execute(
+                    """INSERT OR REPLACE INTO revoked_agents (agent_id, revoked_at, revoked_by, reason)
+                       VALUES (?, ?, ?, ?)""",
+                    (aid, now_iso, revoked_by, str(reason or "")[:256]),
+                )
+            except Exception:
+                pass
             conn.execute(
                 """UPDATE agent_enrollment_requests
                    SET status = 'revoked', updated_at = ?, approved_by = ?

@@ -2,12 +2,11 @@ use anyhow::Result;
 use clap::Parser;
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use sysinfo::System;
@@ -483,6 +482,103 @@ fn spawn_phishing_log_tailer(
 /// ponytail: client dipakai ulang (satu connection pool). Dulu tiap POST
 /// bikin Client baru (rebuild TLS config + pool) = CPU + alokasi sia-sia,
 /// apalagi saat event storm.
+const MAX_SPOOL_ITEMS: usize = 200;
+
+fn spool_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn event_spool_path() -> PathBuf {
+    get_quarantine_dir().join("event-spool.jsonl")
+}
+
+fn spool_event_to_path(spool_path: &Path, webhook: &str, payload: &serde_json::Value) {
+    let _guard = spool_lock().lock().unwrap();
+    if let Some(parent) = spool_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut lines: Vec<String> = if let Ok(content) = std::fs::read_to_string(spool_path) {
+        content
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let entry = serde_json::json!({ "webhook": webhook, "payload": payload });
+    if let Ok(line) = serde_json::to_string(&entry) {
+        lines.push(line);
+        if lines.len() > MAX_SPOOL_ITEMS {
+            let drain = lines.len() - MAX_SPOOL_ITEMS;
+            lines.drain(..drain);
+        }
+        let body = if lines.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", lines.join("\n"))
+        };
+        let _ = std::fs::write(spool_path, body);
+    }
+}
+
+async fn replay_spool_from_path(
+    spool_path: &Path,
+    client: &reqwest::Client,
+    webhook_secret: &str,
+    poll_token: &str,
+    max_batch: usize,
+) -> usize {
+    let lines: Vec<String> = {
+        let _guard = spool_lock().lock().unwrap();
+        let Ok(content) = std::fs::read_to_string(spool_path) else {
+            return 0;
+        };
+        content
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.to_string())
+            .collect()
+    };
+    if lines.is_empty() {
+        return 0;
+    }
+
+    let mut replayed = 0usize;
+    let mut remaining: Vec<String> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if replayed >= max_batch {
+            remaining.extend(lines[idx..].iter().cloned());
+            break;
+        }
+        let Ok(item) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(wh) = item.get("webhook").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(payload) = item.get("payload") else {
+            continue;
+        };
+        match post_to_n8n(client, wh, webhook_secret, poll_token, payload).await {
+            Ok(_) => replayed += 1,
+            Err(_) => {
+                remaining.extend(lines[idx..].iter().cloned());
+                break;
+            }
+        }
+    }
+
+    let _guard = spool_lock().lock().unwrap();
+    if remaining.is_empty() {
+        let _ = std::fs::remove_file(spool_path);
+    } else {
+        let _ = std::fs::write(spool_path, format!("{}\n", remaining.join("\n")));
+    }
+    replayed
+}
+
 pub(crate) async fn post_payload_with_retry(
     client: &reqwest::Client,
     webhook: &str,
@@ -500,7 +596,10 @@ pub(crate) async fn post_payload_with_retry(
             }
         }
     }
-    error!(target = %target_label, "POST gagal 3x, drop event");
+    error!(target = %target_label, "POST gagal 3x, spool event ke disk");
+    if !cfg!(test) {
+        spool_event_to_path(&event_spool_path(), webhook, payload);
+    }
     false
 }
 
@@ -1057,12 +1156,12 @@ async fn main() -> Result<()> {
 
     info!(?watch_paths, webhook = %args.webhook, phishing_webhook = %args.phishing_webhook, agent = %args.agent_name, "soar-agent Rust start");
 
-    // Debounce: jangan kirim dua kali untuk file yang sama dalam 2 detik (FIM delete loop)
-    // ponytail: HashMap ini tidak pernah di-evict; saat event storm (watch
-    // nyasar ke seluruh /) dia ikut membengkak. Cap 10k, penuh = reset.
-    let mut last_sent: HashMap<PathBuf, std::time::Instant> = HashMap::new();
+    // Debounce: jangan kirim dua kali untuk file yang sama dalam 60 detik
+    let last_sent: Arc<Mutex<HashMap<PathBuf, std::time::Instant>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let in_flight: Arc<Mutex<HashSet<PathBuf>>> = Arc::new(Mutex::new(HashSet::new()));
 
-    let (tx, rx) = channel();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let watcher = Arc::new(Mutex::new(notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         if let Ok(event) = res {
             let _ = tx.send(event);
@@ -1188,6 +1287,7 @@ async fn main() -> Result<()> {
     let hb_name = args.agent_name.clone();
     let hb_interval = args.heartbeat_secs.max(5);
     let hb_poll_token = fleet_poll_token.clone();
+    let args_hb_secret = args.webhook_secret.clone();
     let hb_watch_paths: Vec<String> = watch_paths
         .iter()
         .map(|p| p.display().to_string())
@@ -1201,6 +1301,10 @@ async fn main() -> Result<()> {
             Ok(c) => c,
             Err(_) => return,
         };
+        let spool_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| client.clone());
         let mut sys = System::new_all();
         loop {
             let os = if cfg!(target_os = "windows") {
@@ -1234,16 +1338,26 @@ async fn main() -> Result<()> {
                     "used": (ram_used_gb * 100.0).round() / 100.0,
                 },
             });
-            if let Err(e) = client
+            match client
                 .post(&fleet_url)
                 .bearer_auth(poll_token.as_str())
                 .json(&payload)
                 .send()
                 .await
             {
-                warn!(error = %e, fleet_url = %fleet_url, "heartbeat fleet gagal");
-            } else {
-                info!(fleet_url = %fleet_url, "heartbeat fleet ok");
+                Ok(resp) if resp.status().is_success() => {
+                    info!(fleet_url = %fleet_url, "heartbeat fleet ok");
+                    let _ = replay_spool_from_path(
+                        &event_spool_path(),
+                        &spool_client,
+                        &args_hb_secret,
+                        poll_token.as_str(),
+                        20,
+                    )
+                    .await;
+                }
+                Ok(resp) => warn!(status = %resp.status(), fleet_url = %fleet_url, "heartbeat fleet ditolak"),
+                Err(e) => warn!(error = %e, fleet_url = %fleet_url, "heartbeat fleet gagal"),
             }
             tokio::time::sleep(Duration::from_secs(hb_interval)).await;
         }
@@ -1326,9 +1440,9 @@ async fn main() -> Result<()> {
         });
     }
 
-    // Satu HTTP client untuk semua POST jalur file (lihat post_with_retry).
+    // Satu HTTP client untuk semua POST jalur file (timeout > 15s upstream relay fleet-monitor).
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
         .build()?;
 
     // Sensor Process-Chain lokal (Sysmon Event ID 1 pada Windows, rule 110001..110044).
@@ -1362,9 +1476,9 @@ async fn main() -> Result<()> {
     let event_sem = Arc::new(tokio::sync::Semaphore::new(4));
 
     loop {
-        let event = match rx.recv() {
-            Ok(e) => e,
-            Err(_) => break,
+        let event = match rx.recv().await {
+            Some(e) => e,
+            None => break,
         };
 
         let is_remove = matches!(event.kind, EventKind::Remove(_));
@@ -1412,35 +1526,54 @@ async fn main() -> Result<()> {
                 continue;
             }
 
-            // Debounce 60 detik per path sebelum spawn worker agar burst tidak menumpuk task
+            // Cek debounce & in-flight tanpa memblokir loop event (agar canary tidak pernah tertahan burst)
             let now = std::time::Instant::now();
-            if let Some(last) = last_sent.get(&path) {
-                if now.duration_since(*last) < Duration::from_secs(DEBOUNCE_SECS) {
+            {
+                let mut sent_map = last_sent.lock().unwrap();
+                if let Some(last) = sent_map.get(&path) {
+                    if now.duration_since(*last) < Duration::from_secs(DEBOUNCE_SECS) {
+                        continue;
+                    }
+                }
+                if sent_map.len() > 10_000 {
+                    sent_map.retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(DEBOUNCE_SECS));
+                    if sent_map.len() > 10_000 {
+                        sent_map.clear();
+                    }
+                }
+            }
+            {
+                let mut active = in_flight.lock().unwrap();
+                if active.len() > 10_000 || !active.insert(path.clone()) {
                     continue;
                 }
             }
-            if last_sent.len() > 10_000 {
-                last_sent.clear();
-            }
-            last_sent.insert(path.clone(), now);
 
-            // Proses file secara konkuren terbatas (maks 4) agar event burst tidak memblokir deteksi canary
-            let permit = match event_sem.clone().try_acquire_owned() {
-                Ok(p) => p,
-                Err(_) => {
-                    warn!(path = %path.display(), "antrean event penuh (maks 4 konkuren), tunggu slot");
-                    match event_sem.clone().acquire_owned().await {
-                        Ok(p) => p,
-                        Err(_) => continue,
-                    }
-                }
-            };
+            let sem_c = event_sem.clone();
             let http_c = http.clone();
             let args_c = args.clone();
             let tok_c = fleet_poll_token.clone();
             let notify_c = cmd_notify.clone();
+            let last_sent_c = last_sent.clone();
+            let in_flight_c = in_flight.clone();
             tokio::spawn(async move {
-                let _permit = permit;
+                struct InFlightGuard {
+                    path: PathBuf,
+                    set: Arc<Mutex<HashSet<PathBuf>>>,
+                }
+                impl Drop for InFlightGuard {
+                    fn drop(&mut self) {
+                        self.set.lock().unwrap().remove(&self.path);
+                    }
+                }
+                let _guard = InFlightGuard {
+                    path: path.clone(),
+                    set: in_flight_c,
+                };
+
+                let Ok(_permit) = sem_c.acquire_owned().await else {
+                    return;
+                };
                 if !wait_settled(&path).await {
                     return;
                 }
@@ -1453,22 +1586,27 @@ async fn main() -> Result<()> {
                 }
 
                 let lower = path.to_string_lossy().to_lowercase();
-                let is_url_file = lower.ends_with(".url")
-                    || lower.ends_with(".desktop")
-                    || lower.ends_with(".webloc");
+                let is_pure_url_file = lower.ends_with(".url") || lower.ends_with(".webloc");
+                let is_desktop_file = lower.ends_with(".desktop");
                 let is_phish_doc = lower.ends_with(".html")
                     || lower.ends_with(".htm")
                     || lower.ends_with(".eml")
                     || lower.ends_with(".svg");
 
-                if is_url_file || is_phish_doc {
+                let mut phish_sent = false;
+                if is_pure_url_file || is_desktop_file || is_phish_doc {
                     let urls = extract_urls(&path);
                     for url in &urls {
                         info!(url = %url, path = %path.display(), "URL -> webhook phishing");
                         let payload = build_phishing_payload(&args_c, &path, url);
-                        post_with_retry(&http_c, &args_c.phishing_webhook, &args_c.webhook_secret, &tok_c, &payload, &path).await;
+                        if post_with_retry(&http_c, &args_c.phishing_webhook, &args_c.webhook_secret, &tok_c, &payload, &path).await {
+                            phish_sent = true;
+                        }
                     }
-                    if is_url_file && !urls.is_empty() {
+                    if is_pure_url_file && !urls.is_empty() {
+                        if phish_sent {
+                            last_sent_c.lock().unwrap().insert(path.clone(), std::time::Instant::now());
+                        }
                         return;
                     }
                 }
@@ -1510,13 +1648,14 @@ async fn main() -> Result<()> {
                 }
 
                 info!(hash = %hash, path = %path.display(), pre_quarantined, "POST ke n8n");
-                if post_with_retry(&http_c, &args_c.webhook, &args_c.webhook_secret, &tok_c, &payload, &path).await
-                    && !pre_quarantined
-                {
-                    // Bangunkan command poller setelah n8n selesai TI lookup (~3s)
-                    // agar auto-quarantine dieksekusi cepat tanpa menunggu siklus penuh.
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    notify_c.notify_one();
+                if post_with_retry(&http_c, &args_c.webhook, &args_c.webhook_secret, &tok_c, &payload, &path).await {
+                    last_sent_c.lock().unwrap().insert(path.clone(), std::time::Instant::now());
+                    if !pre_quarantined {
+                        // Bangunkan command poller setelah n8n selesai TI lookup (~3s)
+                        // agar auto-quarantine dieksekusi cepat tanpa menunggu siklus penuh.
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        notify_c.notify_one();
+                    }
                 }
             });
         }
@@ -1553,6 +1692,7 @@ async fn poll_and_execute_commands(
                         let action = cmd.get("action").and_then(|a| a.as_str()).unwrap_or("");
                         let target = cmd.get("target").and_then(|t| t.as_str()).unwrap_or("");
                         if target.is_empty() {
+                            send_command_ack(client, base, poll_token, &cmd_id, agent_id, false, "target command kosong").await;
                             continue;
                         }
                         if action == "quarantine" {
@@ -2169,8 +2309,12 @@ fn do_restore(target: &str) -> Result<String> {
 
 fn do_restore_inner(target: &str) -> Result<String> {
     let quarantine_dir = get_quarantine_dir();
-    let canon_qdir = std::fs::canonicalize(&quarantine_dir).unwrap_or_else(|_| quarantine_dir.clone());
-    let mut records = read_quarantine_manifest(&quarantine_dir);
+    do_restore_from_dir(target, &quarantine_dir)
+}
+
+fn do_restore_from_dir(target: &str, quarantine_dir: &Path) -> Result<String> {
+    let canon_qdir = std::fs::canonicalize(quarantine_dir).unwrap_or_else(|_| quarantine_dir.to_path_buf());
+    let mut records = read_quarantine_manifest(quarantine_dir);
 
     let record_idx = records
         .iter()
@@ -2207,9 +2351,15 @@ fn do_restore_inner(target: &str) -> Result<String> {
     if let Some(parent) = orig_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    if std::fs::symlink_metadata(orig_path).is_ok() {
+        anyhow::bail!(
+            "berkas tujuan sudah ada, restore dibatalkan agar tidak menimpa: {}",
+            record.original
+        );
+    }
 
     move_file_cross_device(qpath, orig_path)?;
-    let _ = write_quarantine_manifest(&quarantine_dir, &records);
+    let _ = write_quarantine_manifest(quarantine_dir, &records);
     info!(quarantined = %record.quarantined, original = %record.original, "restored");
     Ok(format!("restored {} to {}", record.quarantined, record.original))
 }
@@ -3026,5 +3176,47 @@ mod tests {
             ),
             "http://custom:5678/webhook/phishing"
         );
+    }
+
+    #[test]
+    fn spool_event_to_path_caps_at_max_spool_items() {
+        let dir = std::env::temp_dir().join(format!("soar-spool-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let spool = dir.join("event-spool.jsonl");
+        for i in 0..(MAX_SPOOL_ITEMS + 15) {
+            spool_event_to_path(&spool, "http://127.0.0.1:8080/api/agent/webhook/alert", &serde_json::json!({ "seq": i }));
+        }
+        let content = std::fs::read_to_string(&spool).unwrap();
+        let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines.len(), MAX_SPOOL_ITEMS);
+        let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(first["payload"]["seq"], 15);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn do_restore_from_dir_refuses_to_overwrite_existing_destination() {
+        let dir = std::env::temp_dir().join(format!("soar-restore-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let qdir = dir.join("quarantine");
+        std::fs::create_dir_all(&qdir).unwrap();
+        let orig = dir.join("target.bin");
+        let qfile = qdir.join("target.bin.quar");
+        std::fs::write(&orig, b"newer-file").unwrap();
+        std::fs::write(&qfile, b"old-quarantined").unwrap();
+
+        let rec = QuarantineRecord {
+            original: orig.to_string_lossy().to_string(),
+            quarantined: qfile.to_string_lossy().to_string(),
+            timestamp: 1760000000,
+        };
+        write_quarantine_manifest(&qdir, &[rec]).unwrap();
+
+        let res = do_restore_from_dir(&orig.to_string_lossy(), &qdir);
+        assert!(res.is_err());
+        assert_eq!(std::fs::read(&orig).unwrap(), b"newer-file");
+        assert!(qfile.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

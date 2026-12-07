@@ -115,6 +115,34 @@ class TestHealthMonitor(unittest.TestCase):
             }),
             "http://127.0.0.1:17700/healthz",
         )
+        self.assertEqual(
+            hm._resolve_orchestrator_health_url({
+                "ORCHESTRATOR_ENGINE": "n8n",
+                "SOAR_FLOW_BASE_URL": "http://127.0.0.1:7700",
+                "N8N_HEALTH_URL": "http://127.0.0.1:5678/healthz",
+            }),
+            "http://127.0.0.1:5678/healthz",
+        )
+
+    def test_collect_recognizes_openai_key_for_llm_health(self):
+        cfg = {
+            "token": "t",
+            "chat_id": "1",
+            "wazuh_url": "",
+            "wazuh_user": "",
+            "wazuh_pass": "",
+            "wazuh_indexer_url": "",
+            "n8n_url": "http://127.0.0.1:5678/healthz",
+            "fleet_url": "",
+            "fleet_token": "",
+            "dashboard_url": "",
+            "misp_url": "",
+            "alert_log_url": "",
+            "openai_key": "sk-test-123",
+        }
+        with mock.patch.object(hm, "check_http", return_value=True):
+            status = hm.collect(cfg)
+        self.assertTrue(status["llm_key"])
 
 
 if __name__ == "__main__":

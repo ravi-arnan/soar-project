@@ -178,6 +178,20 @@
         "targetHandle": "input"
       },
       {
+        "id": "e_cb_4b",
+        "source": "resolve_dec",
+        "sourceHandle": "error",
+        "target": "edit_msg",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_cb_4c",
+        "source": "resolve_dec",
+        "sourceHandle": "empty",
+        "target": "edit_msg",
+        "targetHandle": "input"
+      },
+      {
         "id": "e_cb_5",
         "source": "exec_ar",
         "sourceHandle": "output",

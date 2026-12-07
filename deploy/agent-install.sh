@@ -80,10 +80,14 @@ umask 077
 printf '%s\n' "$POLL_TOKEN" > /etc/soar-agent/fleet.token
 printf 'SOAR_FLEET_POLL_TOKEN_FILE=/etc/soar-agent/fleet.token\n' > /etc/soar-agent/fleet.env
 chmod 600 /etc/soar-agent/fleet.token /etc/soar-agent/fleet.env
-ARGS="--webhook http://${SERVER}:5678/webhook/wazuh-alert"
-ARGS+=" --phishing-webhook http://${SERVER}:5678/webhook/wazuh-phishing"
+WEBHOOK_ALERT="${SOAR_WEBHOOK_URL:-http://${SERVER}:8080/api/agent/webhook/alert}"
+WEBHOOK_PHISH="${SOAR_PHISHING_WEBHOOK_URL:-http://${SERVER}:8080/api/agent/webhook/phishing}"
+SCAN_INTERVAL="${SOAR_SCAN_INTERVAL_SECS:-21600}"
+ARGS="--webhook ${WEBHOOK_ALERT}"
+ARGS+=" --phishing-webhook ${WEBHOOK_PHISH}"
 ARGS+=" --agent-id ${AGENT_ID} --agent-name ${AGENT_NAME}"
 ARGS+=" --fleet-url http://${SERVER}:8080/api/heartbeat"
+ARGS+=" --scan-interval-secs ${SCAN_INTERVAL}"
 [ -n "$WATCH" ] && ARGS+=" --watch ${WATCH}"
 cat > /etc/systemd/system/soar-agent.service <<UNIT
 [Unit]

@@ -436,8 +436,18 @@ def list_quarantined_files(db_fn, agent_id=None, limit=200):
     clause = " WHERE " + " AND ".join(where)
 
     active = {}
+    qpath_to_target = {}
     try:
         with closing(db_fn()) as conn:
+            try:
+                for mr_q in conn.execute("SELECT agent_id, target, quarantined_path FROM agent_quarantine_manifest").fetchall():
+                    m_aid = str(mr_q["agent_id"] or "").strip()
+                    m_tgt = str(mr_q["target"] or "").strip()
+                    m_qp = str(mr_q["quarantined_path"] or "").strip()
+                    if m_aid and m_tgt and m_qp:
+                        qpath_to_target[(m_aid, m_qp)] = m_tgt
+            except Exception:
+                pass
             rows = conn.execute(
                 f"SELECT * FROM commands{clause} ORDER BY created_epoch ASC, id ASC",
                 params,
@@ -450,6 +460,11 @@ def list_quarantined_files(db_fn, agent_id=None, limit=200):
                     continue
                 key = (aid, tgt)
                 if act == "quarantine":
+                    out_txt = str(r["output"] or "").strip()
+                    if out_txt.startswith("quarantined ") and " to " in out_txt:
+                        qp = out_txt.split(" to ", 1)[1].strip()
+                        if qp:
+                            qpath_to_target[(aid, qp)] = tgt
                     active[key] = {
                         "command_id": r["id"],
                         "agent_id": aid,
@@ -461,6 +476,9 @@ def list_quarantined_files(db_fn, agent_id=None, limit=200):
                     }
                 elif act == "restore":
                     active.pop(key, None)
+                    orig_tgt = qpath_to_target.get(key)
+                    if orig_tgt:
+                        active.pop((aid, orig_tgt), None)
 
             m_clause = " WHERE agent_id = ?" if aid_filter else ""
             m_params = [aid_filter] if aid_filter else []

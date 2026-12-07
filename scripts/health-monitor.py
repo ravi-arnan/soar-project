@@ -42,9 +42,14 @@ def _resolve_orchestrator_health_url(environ=None):
     explicit = env.get("ORCHESTRATOR_HEALTH_URL", "").strip()
     if explicit:
         return explicit
+    engine = env.get("ORCHESTRATOR_ENGINE", "").strip().lower()
+    if engine == "n8n":
+        return env.get("N8N_HEALTH_URL", "").strip() or "http://127.0.0.1:5678/healthz"
     base = env.get("SOAR_FLOW_BASE_URL", "").strip()
     if base:
         return f"{base.rstrip('/')}/healthz"
+    if engine == "soar-flow":
+        return "http://127.0.0.1:7700/healthz"
     return env.get("N8N_HEALTH_URL", "").strip() or "http://127.0.0.1:5678/healthz"
 
 
@@ -63,7 +68,10 @@ def _cfg():
         "misp_url": os.environ.get("MISP_URL", "http://127.0.0.1:8090").rstrip("/"),
         "alert_log_url": os.environ.get("ALERT_LOG_URL", "http://127.0.0.1:8091").rstrip("/"),
         "gemini_key": os.environ.get("GEMINI_API_KEY", ""),
+        "openai_key": os.environ.get("OPENAI_API_KEY", ""),
+        "anthropic_key": os.environ.get("ANTHROPIC_API_KEY", ""),
         "pollinations_key": os.environ.get("POLLINATIONS_API_KEY", ""),
+        "experiential_key": os.environ.get("EXPERIENTIAL_API_KEY", ""),
         "hcnsec_key": os.environ.get("HCNSEC_API_KEY", ""),
         "interval": int(os.environ.get("HEALTH_INTERVAL", "60")),
         "fail_threshold": max(1, int(os.environ.get("HEALTH_FAIL_THRESHOLD", "2"))),
@@ -139,11 +147,41 @@ def check_fleet_and_rust_agents(cfg):
     return out
 
 
+def _has_runtime_llm_key(cfg):
+    fleet_base = cfg.get("fleet_url", "").rstrip("/")
+    token = (cfg.get("fleet_token") or "").strip()
+    if not fleet_base or not token:
+        return False
+    try:
+        with _get(
+            f"{fleet_base}/api/settings/runtime-config",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=5,
+        ) as r:
+            data = json.load(r)
+        ai_cfg = data.get("ai_config") or {}
+        for slot_name in ("primary", "fallback"):
+            slot = ai_cfg.get(slot_name) or {}
+            if str(slot.get("api_key") or "").strip():
+                return True
+        for item in ai_cfg.get("saved_keys") or []:
+            if isinstance(item, dict) and str(item.get("api_key") or "").strip():
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def collect(cfg, prev=None):
     """Snapshot kesehatan seluruh komponen -> {component: ok_bool}."""
     has_llm = bool(
-        cfg.get("gemini_key") or cfg.get("pollinations_key") or cfg.get("hcnsec_key")
-    )
+        cfg.get("gemini_key")
+        or cfg.get("openai_key")
+        or cfg.get("anthropic_key")
+        or cfg.get("pollinations_key")
+        or cfg.get("experiential_key")
+        or cfg.get("hcnsec_key")
+    ) or _has_runtime_llm_key(cfg)
     status = {
         "n8n": check_http(cfg["n8n_url"]),
         "llm_key": has_llm,

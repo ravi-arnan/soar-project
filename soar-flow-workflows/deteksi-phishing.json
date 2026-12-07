@@ -344,9 +344,23 @@
         "targetHandle": "input"
       },
       {
+        "id": "e_ph_8b",
+        "source": "fleet_sinkhole",
+        "sourceHandle": "error",
+        "target": "ai_triage_phish",
+        "targetHandle": "input"
+      },
+      {
         "id": "e_ph_9",
         "source": "reg_pending_phish",
         "sourceHandle": "output",
+        "target": "ai_triage_phish",
+        "targetHandle": "input"
+      },
+      {
+        "id": "e_ph_9b",
+        "source": "reg_pending_phish",
+        "sourceHandle": "error",
         "target": "ai_triage_phish",
         "targetHandle": "input"
       },

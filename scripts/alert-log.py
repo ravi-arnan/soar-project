@@ -259,9 +259,10 @@ def register_pending(payload):
         same = (
             prev.get("filepath") == filepath
             and str(prev.get("agent_id")) == agent_id
-            and prev.get("status") == "pending"
+            and prev.get("status") in ("pending", "escalated")
         )
         created = prev.get("created_ts", now) if same else now
+        keep_escalated = same and prev.get("status") == "escalated"
         did = _decision_did(agent_id, h)
         rec = {
             "key": dkey,
@@ -281,8 +282,9 @@ def register_pending(payload):
             "created_at": prev.get("created_at", _iso(created)) if same else _iso(now),
             "deadline_ts": (created + deadline_secs) if deadline_secs else None,
             "deadline_secs": deadline_secs,
-            "status": "pending" if hitl else "observed",
-            "escalated_ts": None,
+            "status": ("escalated" if keep_escalated else "pending") if hitl else "observed",
+            "escalated_ts": prev.get("escalated_ts") if keep_escalated else None,
+            "escalated_at": prev.get("escalated_at") if keep_escalated else None,
             "resolved_ts": None,
         }
         DECISIONS[dkey] = rec

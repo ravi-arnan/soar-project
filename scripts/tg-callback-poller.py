@@ -20,6 +20,11 @@ import urllib.request
 
 def _is_soar_flow_target(environ=None):
     env = os.environ if environ is None else environ
+    engine = env.get("ORCHESTRATOR_ENGINE", "").strip().lower()
+    if engine == "n8n":
+        return False
+    if engine == "soar-flow":
+        return True
     return bool(
         env.get("SOAR_FLOW_WEBHOOK_URL", "").strip()
         or env.get("SOAR_FLOW_BASE_URL", "").strip()
@@ -28,13 +33,13 @@ def _is_soar_flow_target(environ=None):
 
 def _resolve_webhook_url(environ=None):
     env = os.environ if environ is None else environ
+    if not _is_soar_flow_target(env):
+        return env.get("N8N_WEBHOOK", "").strip() or "http://127.0.0.1:5678/webhook/tg-callback"
     explicit = env.get("SOAR_FLOW_WEBHOOK_URL", "").strip()
     if explicit:
         return explicit
-    base = env.get("SOAR_FLOW_BASE_URL", "").strip()
-    if base:
-        return f"{base.rstrip('/')}/webhook/tg-callback"
-    return env.get("N8N_WEBHOOK", "").strip() or "http://127.0.0.1:5678/webhook/tg-callback"
+    base = env.get("SOAR_FLOW_BASE_URL", "").strip() or "http://127.0.0.1:7700"
+    return f"{base.rstrip('/')}/webhook/tg-callback"
 
 
 def _resolve_webhook_secret(environ=None):

@@ -275,6 +275,43 @@ class TestAlertLog(unittest.TestCase):
         self.assertEqual(res["action"], "sinkhole")
         self.assertEqual(res["filepath"], "https://login-fake.example.test/auth")
 
+    def test_repending_preserves_escalated_status(self):
+        h = "f" * 64
+        reg = _post(
+            self.base + "/decision/pending",
+            {
+                "hash": h,
+                "agent_id": "010",
+                "filepath": "/tmp/esc.bin",
+                "severity": "MEDIUM",
+                "hitl": True,
+                "deadline_secs": 300,
+            },
+            self.auth,
+        )
+        self.assertEqual(reg["status"], "pending")
+        esc = _post(
+            self.base + "/decision/escalate",
+            {"hash": reg["did"], "agent_id": "010"},
+            self.auth,
+        )
+        self.assertTrue(esc["ok"])
+        self.assertTrue(esc.get("escalated_at"))
+        reg2 = _post(
+            self.base + "/decision/pending",
+            {
+                "hash": h,
+                "agent_id": "010",
+                "filepath": "/tmp/esc.bin",
+                "severity": "MEDIUM",
+                "hitl": True,
+                "deadline_secs": 300,
+            },
+            self.auth,
+        )
+        self.assertEqual(reg2["status"], "escalated")
+        self.assertEqual(reg2["deadline_ts"], reg["deadline_ts"])
+
 
 if __name__ == "__main__":
     unittest.main()

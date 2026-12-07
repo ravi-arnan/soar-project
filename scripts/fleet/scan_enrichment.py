@@ -95,17 +95,50 @@ def file_sort_key(file_entry: dict) -> tuple:
     )
 
 
-def lookup_misp_hash(sha256: str, misp_lookup_url: str, timeout: float = 0.8) -> dict:
+def _is_loopback_or_trusted_misp(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if host in ("127.0.0.1", "localhost", "::1", "host.docker.internal"):
+            return True
+        configured = os.environ.get("MISP_INDEX_URL", "").strip()
+        if configured:
+            cfg_parsed = urllib.parse.urlparse(configured)
+            return (
+                parsed.scheme == cfg_parsed.scheme
+                and (parsed.hostname or "").lower() == (cfg_parsed.hostname or "").lower()
+                and parsed.port == cfg_parsed.port
+            )
+    except Exception:
+        pass
+    return False
+
+
+def lookup_misp_hash(
+    sha256: str,
+    misp_lookup_url: str,
+    timeout: float = 0.8,
+    api_token: str | None = None,
+) -> dict:
     """Lookup 1 hash ke service misp-index lokal (fail-open)."""
     if not sha256 or not misp_lookup_url:
         return {"hit": False}
     try:
         sep = "&" if "?" in misp_lookup_url else "?"
         url = f"{misp_lookup_url}{sep}value={urllib.parse.quote(sha256)}"
-        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        headers = {"Accept": "application/json"}
+        tok = (api_token or "").strip()
+        if not tok and _is_loopback_or_trusted_misp(misp_lookup_url):
+            tok = (
+                os.environ.get("MISP_API_TOKEN", "").strip()
+                or os.environ.get("MISP_INDEX_TOKEN", "").strip()
+            )
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+        req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        if isinstance(data, dict) and data.get("hit"):
+        if isinstance(data, dict) and (data.get("found") or data.get("hit")):
             matches = data.get("matches") or []
             first = matches[0] if matches and isinstance(matches[0], dict) else {}
             return {
