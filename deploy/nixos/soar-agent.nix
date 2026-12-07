@@ -43,14 +43,31 @@ let
     };
   };
 
+  resolvedWebhook =
+    if cfg.webhookUrl != null then
+      cfg.webhookUrl
+    else if cfg.useFleetRelay then
+      "http://${cfg.server}:${toString cfg.fleetPort}/api/agent/webhook/alert"
+    else
+      "http://${cfg.server}:${toString cfg.n8nPort}/webhook/wazuh-alert";
+
+  resolvedPhishingWebhook =
+    if cfg.phishingWebhookUrl != null then
+      cfg.phishingWebhookUrl
+    else if cfg.useFleetRelay then
+      "http://${cfg.server}:${toString cfg.fleetPort}/api/agent/webhook/phishing"
+    else
+      "http://${cfg.server}:${toString cfg.n8nPort}/webhook/wazuh-phishing";
+
   args = [
     "${soar-agent}/bin/soar-agent"
-    "--webhook" "http://${cfg.server}:${toString cfg.n8nPort}/webhook/wazuh-alert"
-    "--phishing-webhook" "http://${cfg.server}:${toString cfg.n8nPort}/webhook/wazuh-phishing"
+    "--webhook" resolvedWebhook
+    "--phishing-webhook" resolvedPhishingWebhook
     "--agent-id" cfg.agentId
     "--agent-name" cfg.agentName
     "--fleet-url" "http://${cfg.server}:${toString cfg.fleetPort}/api/heartbeat"
     "--heartbeat-secs" (toString cfg.heartbeatSecs)
+    "--scan-interval-secs" (toString cfg.scanIntervalSecs)
     "--listen-port" (toString cfg.listenPort)
   ] ++ lib.optional (cfg.watch != [ ]) "--watch" ++ lib.optional (cfg.watch != [ ]) (lib.concatStringsSep "," cfg.watch);
 in
@@ -79,19 +96,37 @@ in
     server = lib.mkOption {
       type = lib.types.str;
       default = "127.0.0.1";
-      description = "Alamat server SOAR (host yang menjalankan n8n + fleet-monitor).";
+      description = "Alamat server SOAR (host yang menjalankan fleet-monitor / orchestrator).";
+    };
+
+    useFleetRelay = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Kirim event alert/phishing lewat relay authenticated fleet-monitor (:8080/api/agent/webhook/*); matikan hanya jika memakai n8n langsung di n8nPort.";
+    };
+
+    webhookUrl = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Override URL penuh webhook alert (opsional, mengesampingkan useFleetRelay/n8nPort).";
+    };
+
+    phishingWebhookUrl = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Override URL penuh webhook phishing (opsional, mengesampingkan useFleetRelay/n8nPort).";
     };
 
     n8nPort = lib.mkOption {
       type = lib.types.port;
       default = 5678;
-      description = "Port n8n (webhook wazuh-alert).";
+      description = "Port n8n legacy saat useFleetRelay = false.";
     };
 
     fleetPort = lib.mkOption {
       type = lib.types.port;
       default = 8080;
-      description = "Port fleet-monitor (endpoint /api/heartbeat).";
+      description = "Port fleet-monitor (/api/heartbeat dan /api/agent/webhook/*).";
     };
 
     fleetPollTokenFile = lib.mkOption {
@@ -104,6 +139,12 @@ in
       type = lib.types.ints.positive;
       default = 60;
       description = "Interval heartbeat ke Fleet Monitor (detik).";
+    };
+
+    scanIntervalSecs = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 21600;
+      description = "Interval scan terjadwal --scan-roots dalam detik (0 = nonaktif).";
     };
 
     listenPort = lib.mkOption {
