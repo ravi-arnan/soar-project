@@ -164,12 +164,12 @@ export async function sendResendEmail(
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Verifikasi Keamanan SOAR Console</title>
+  <title>Verifikasi Keamanan str8 Console</title>
 </head>
 <body style="margin: 0; padding: 30px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background-color: #f4f6f8; color: #1a1c21;">
   <div style="max-width: 520px; margin: 0 auto; background: #ffffff; border: 1px solid #d3dae6; border-radius: 8px; overflow: hidden;">
     <div style="background-color: #0b192c; padding: 24px; text-align: center;">
-      <h1 style="margin: 0; color: #ffffff; font-size: 20px; font-weight: 600;">SOAR Security Operation Center</h1>
+      <h1 style="margin: 0; color: #ffffff; font-size: 20px; font-weight: 600;">str8 Security Operation Center</h1>
       <p style="margin: 6px 0 0 0; color: #94a3b8; font-size: 13px;">Verifikasi Dua Langkah (2FA) Akses Konsol Administratif</p>
     </div>
     <div style="padding: 30px;">
@@ -186,16 +186,16 @@ export async function sendResendEmail(
       </p>
     </div>
     <div style="background-color: #f8fafc; padding: 16px; text-align: center; border-top: 1px solid #e2e8f0;">
-      <span style="font-size: 11px; color: #94a3b8;">SOAR Autonomous Defense System &middot; SecOps</span>
+      <span style="font-size: 11px; color: #94a3b8;">str8 Autonomous Defense System &middot; SecOps</span>
     </div>
   </div>
 </body>
 </html>`.trim();
 
   const payload = JSON.stringify({
-    from: "SOAR Security Console <onboarding@resend.dev>",
+    from: "str8 Security Console <onboarding@resend.dev>",
     to: [recipientEmail],
-    subject: `[SOAR Console] Kode Verifikasi 2FA: ${safeOtp}`,
+    subject: `[str8 Console] Kode Verifikasi 2FA: ${safeOtp}`,
     html,
   });
 
@@ -238,7 +238,7 @@ export async function sendTelegramOtp(
   }
   const safeIp = escapeTelegramMarkdown(clientIp.slice(0, 64)) || "local-client";
   const text =
-    `*VERIFIKASI 2FA DASHBOARD SOAR*\n\n` +
+    `*VERIFIKASI 2FA DASHBOARD str8*\n\n` +
     `Kode verifikasi sesi Anda: \`${otpCode}\`\n\n` +
     `Masa berlaku: *5 menit*\n` +
     `IP Pemohon: \`${safeIp}\`\n\n` +

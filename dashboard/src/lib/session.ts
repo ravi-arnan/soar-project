@@ -451,7 +451,7 @@ async function fetchCfUserProfile(cfEmail: string, isBootstrapAdmin: boolean): P
         username: "admin",
         role: "admin",
         email: cfEmail,
-        name: "SOAR Administrator",
+        name: "str8 Administrator",
         totpEnabled: Boolean(data?.totp_enabled),
       };
     } catch {
@@ -664,7 +664,7 @@ export function getAuthorizedSession(
         username: "admin",
         role: "admin",
         email: cfEmail,
-        name: "SOAR Administrator",
+        name: "str8 Administrator",
       };
     }
     const cached = emailRoleCache.get(cfEmail);

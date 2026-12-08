@@ -101,7 +101,7 @@ test("2FA verify requires authenticated admin session (step-up auth)", async () 
     username: "admin",
     role: "admin",
     email: "admin@example.com",
-    name: "SOAR Administrator",
+    name: "str8 Administrator",
   });
   const verifyReq = new Request("http://dashboard.test/api/auth/2fa/verify", {
     method: "POST",

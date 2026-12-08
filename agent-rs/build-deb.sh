@@ -65,7 +65,7 @@ Maintainer: SOAR Project Maintainers <security@example.com>
 Description: Agen ringan SOAR (Rust) - pantau file, hitung sha256, POST JSON ke n8n
  Alternatif ringan Wazuh Agent: binary statis ~5 MB, RSS ~5 MB, tanpa
  enroll/manager. Bagian dari SOAR n8n (HITL Telegram).
-Homepage: https://github.com/ravi-arnan/soar-project
+Homepage: https://github.com/ravi-arnan/str8
 License: GPL-2.0
 EOF
 

@@ -61,7 +61,7 @@ Konfigurasi tersimpan pada file `~/.gemini/config/mcp_config.json`:
     "soar": {
       "command": "python3",
       "args": [
-        "/path/to/soar-project/scripts/soar_mcp_server.py"
+        "/path/to/str8/scripts/soar_mcp_server.py"
       ],
       "env": {
         "SOAR_API_URL": "http://<SOAR_SERVER_IP>:8080",
@@ -93,7 +93,7 @@ Claude Code membaca file `.mcp.json` di root proyek secara otomatis (salin dari 
 ### C. Cursor / Windsurf / Codex / Freebuff
 Tambahkan pada konfigurasi MCP di settings aplikasi masing-masing:
 * **Command:** `python3`
-* **Args:** `/path/to/soar-project/scripts/soar_mcp_server.py`
+* **Args:** `/path/to/str8/scripts/soar_mcp_server.py`
 * **Environment Variables:**
   * `SOAR_API_URL`: `http://<SOAR_SERVER_IP>:8080` (Tailscale/LAN) atau `https://soar.example.com`
   * `SOAR_API_KEY`: token Bearer `soar_live_...`

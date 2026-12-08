@@ -3,12 +3,12 @@
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import dynamic from 'next/dynamic';
 import { AuthProvider, LoginGate, MfaChallengeGate, useAuth } from '@/components/AuthContext';
-import { WazuhHeader } from '@/components/wazuh/WazuhHeader';
-import { WazuhSidebar } from '@/components/wazuh/WazuhSidebar';
-import { ModulesHub } from '@/components/wazuh/ModulesHub';
+import { Str8Header } from '@/components/str8/Str8Header';
+import { Str8Sidebar } from '@/components/str8/Str8Sidebar';
+import { ModulesHub } from '@/components/str8/ModulesHub';
 import { WuiCallOut, WuiPageHeader } from '@/components/wui/WuiPrimitives';
-import type { SettingsTabId } from '@/components/wazuh/SettingsView';
-import type { SecurityEventsTabId } from '@/components/wazuh/SecurityEventsDashboard';
+import type { SettingsTabId } from '@/components/str8/SettingsView';
+import type { SecurityEventsTabId } from '@/components/str8/SecurityEventsDashboard';
 import { useFleet } from '@/lib/fleet';
 import type { HistorySource, PeriodPreset } from '@/lib/fleet';
 
@@ -33,7 +33,7 @@ function AccessDeniedView({
     <div className="space-y-4 max-w-3xl mx-auto py-8">
       <WuiPageHeader
         title={title}
-        description="Fitur administrasi tingkat tinggi SOAR Control Plane."
+        description="Fitur administrasi tingkat tinggi str8 Control Plane."
       />
       <WuiCallOut title="Akses Dibatasi (Hanya Administrator)" tone="warning">
         <p className="text-[12px] text-[#535966] mt-1 leading-relaxed">
@@ -54,47 +54,47 @@ function AccessDeniedView({
 }
 
 const SecurityEventsDashboard = dynamic(
-  () => import('@/components/wazuh/SecurityEventsDashboard').then((m) => m.SecurityEventsDashboard),
+  () => import('@/components/str8/SecurityEventsDashboard').then((m) => m.SecurityEventsDashboard),
   { loading: () => <ViewSkeleton /> }
 );
 const AgentsManagement = dynamic(
-  () => import('@/components/wazuh/AgentsManagement').then((m) => m.AgentsManagement),
+  () => import('@/components/str8/AgentsManagement').then((m) => m.AgentsManagement),
   { loading: () => <ViewSkeleton /> }
 );
 const AgentDetailView = dynamic(
-  () => import('@/components/wazuh/AgentDetailView').then((m) => m.AgentDetailView),
+  () => import('@/components/str8/AgentDetailView').then((m) => m.AgentDetailView),
   { loading: () => <ViewSkeleton /> }
 );
 const FimDashboard = dynamic(
-  () => import('@/components/wazuh/FimDashboard').then((m) => m.FimDashboard),
+  () => import('@/components/str8/FimDashboard').then((m) => m.FimDashboard),
   { loading: () => <ViewSkeleton /> }
 );
 const ThreatIntelView = dynamic(
-  () => import('@/components/wazuh/ThreatIntelView').then((m) => m.ThreatIntelView),
+  () => import('@/components/str8/ThreatIntelView').then((m) => m.ThreatIntelView),
   { loading: () => <ViewSkeleton /> }
 );
 const MitreAttackView = dynamic(
-  () => import('@/components/wazuh/MitreAttackView').then((m) => m.MitreAttackView),
+  () => import('@/components/str8/MitreAttackView').then((m) => m.MitreAttackView),
   { loading: () => <ViewSkeleton /> }
 );
 const NetworkMapView = dynamic(
-  () => import('@/components/wazuh/NetworkMapView').then((m) => m.NetworkMapView),
+  () => import('@/components/str8/NetworkMapView').then((m) => m.NetworkMapView),
   { loading: () => <ViewSkeleton /> }
 );
 const SettingsView = dynamic(
-  () => import('@/components/wazuh/SettingsView').then((m) => m.SettingsView),
+  () => import('@/components/str8/SettingsView').then((m) => m.SettingsView),
   { loading: () => <ViewSkeleton /> }
 );
 const ApiKeysView = dynamic(
-  () => import('@/components/wazuh/ApiKeysView').then((m) => m.ApiKeysView),
+  () => import('@/components/str8/ApiKeysView').then((m) => m.ApiKeysView),
   { loading: () => <ViewSkeleton /> }
 );
 const UserManagementView = dynamic(
-  () => import('@/components/wazuh/UserManagementView').then((m) => m.UserManagementView),
+  () => import('@/components/str8/UserManagementView').then((m) => m.UserManagementView),
   { loading: () => <ViewSkeleton /> }
 );
 const AgentDeploymentView = dynamic(
-  () => import('@/components/wazuh/AgentDeploymentView').then((m) => m.AgentDeploymentView),
+  () => import('@/components/str8/AgentDeploymentView').then((m) => m.AgentDeploymentView),
   { loading: () => <ViewSkeleton /> }
 );
 
@@ -383,8 +383,8 @@ function AuthenticatedDashboard({ userRole }: { userRole: 'admin' | 'analyst' | 
 
   return (
     <div className="min-h-screen bg-[#F5F7FA] text-[#1A1C21] flex flex-col font-sans antialiased">
-      {/* Top Wazuh Global Header */}
-      <WazuhHeader
+      {/* Top str8 Global Header */}
+      <Str8Header
         breadcrumbs={getBreadcrumbs()}
         onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
         online={online}
@@ -396,7 +396,7 @@ function AuthenticatedDashboard({ userRole }: { userRole: 'admin' | 'analyst' | 
       />
 
       {/* Slide-out Sidebar Drawer */}
-      <WazuhSidebar
+      <Str8Sidebar
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         activeView={currentView}
@@ -443,7 +443,6 @@ function AuthenticatedDashboard({ userRole }: { userRole: 'admin' | 'analyst' | 
 
         {currentView === 'security-events' && (
           <SecurityEventsDashboard
-            health={health}
             onSelectAgent={handleSelectAgent}
             onOpenAgents={() => setCurrentView('agents')}
             onRefresh={refresh}

@@ -2,13 +2,13 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Wazuh - SOAR Fleet Monitor",
+  title: "str8 - Streamlined Trigger & Response",
   description:
-    "Dashboard fleet SOAR berbasis Wazuh UI: status agent, security events, integrity monitoring, threat intelligence, dan orkestrasi n8n.",
+    "str8 Security Console (Streamlined Trigger & Response): status agent, security events, integrity monitoring, threat intelligence, dan orkestrasi otomatis.",
 };
 
 export const viewport: Viewport = {
-  themeColor: "#006BB4",
+  themeColor: "#1D74F5",
   width: "device-width",
   initialScale: 1,
 };

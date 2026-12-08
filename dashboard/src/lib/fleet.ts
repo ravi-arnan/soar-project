@@ -292,7 +292,7 @@ export function osType(os: string): 'linux' | 'windows' | 'mac' {
   return 'linux';
 }
 
-/** 'active' | 'disconnected' | 'never_connected' — status yang dikenal komponen Wazuh. */
+/** 'active' | 'disconnected' | 'never_connected' - status koneksi endpoint. */
 export function agentStatus(status: string): 'active' | 'disconnected' | 'never_connected' {
   const s = (status || '').toLowerCase();
   if (s === 'active') return 'active';
@@ -302,8 +302,8 @@ export function agentStatus(status: string): 'active' | 'disconnected' | 'never_
   return 'disconnected';
 }
 
-/** Format timestamp ISO -> "Jan 24, 2026 @ 09:32:55" ala Wazuh (WITA). */
-export function formatWazuhTime(iso: string): string {
+/** Format timestamp ISO -> "Jan 24, 2026 @ 09:32:55" (WITA). */
+export function formatTimestamp(iso: string): string {
   if (!iso || iso === '-') return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
@@ -342,7 +342,7 @@ export async function fetchSnapshot(signal?: AbortSignal): Promise<{
   // Hanya fetch /api/fleet (ringan & cepat). Data event spesifik diambil
   // per view via /api/events/history sesuai kebutuhan periode/filter.
   const snapshot = await getJson<FleetSnapshot>('/api/fleet', signal);
-  // 000 wazuh.manager adalah server itu sendiri (self-loopback), bukan agent:
+  // 000 adalah node manager internal (self-loopback), bukan endpoint agent:
   // keluarkan dari daftar + hitung ulang stats supaya dashboard hanya bicara
   // soal endpoint. Status manager tetap terpantau via health (Stack health).
   const agents = (snapshot.agents || []).filter((a) => a.id !== '000');

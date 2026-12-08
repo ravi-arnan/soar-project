@@ -1,12 +1,12 @@
 <div align="center">
 
-# Agentic-Driven Lightweight Rust SOAR
+# str8 (Streamlined Trigger & Response)
 
-**Autonomous AI-Driven Security Orchestration, Automation, and Response Platform Built on Native Rust SOAR Core (`soar-agent` + `soar-indexer-rs` + `soar-flow`), Wazuh/n8n Legacy Compatibility, and Human-in-the-Loop Governance**
+**Autonomous AI-Driven Security Orchestration, Automation, and Response Platform Built on Native Rust Core (`soar-agent` + `soar-indexer-rs` + `soar-flow`), Legacy Compatibility, and Human-in-the-Loop Governance**
 
 [![Status](https://img.shields.io/badge/status-active-success)](#)
-[![Release](https://img.shields.io/badge/release-v1.1.0-006BB4)](https://github.com/ravi-arnan/soar-project/releases/tag/v1.1.0)
-[![CI](https://github.com/ravi-arnan/soar-project/actions/workflows/ci.yml/badge.svg)](https://github.com/ravi-arnan/soar-project/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/release-v1.1.0-006BB4)](https://github.com/ravi-arnan/str8/releases/tag/v1.1.0)
+[![CI](https://github.com/ravi-arnan/str8/actions/workflows/ci.yml/badge.svg)](https://github.com/ravi-arnan/str8/actions/workflows/ci.yml)
 [![Architecture](https://img.shields.io/badge/architecture-Rust_Native_SOAR-006BB4)](#core-focus-agentic-driven-soar)
 [![Orchestrator](https://img.shields.io/badge/soar--flow-Rust-000000?logo=rust&logoColor=white)](soar-flow-workflows/)
 [![Legacy](https://img.shields.io/badge/n8n_baseline-2.48.8-EA4B71?logo=n8n&logoColor=white)](n8n-workflows/)
@@ -89,7 +89,7 @@ Additional modules: **Overview Hub**, **Agents Management & Detail** (with host 
 | **n8n** | Webhook playbook orchestration and workflow automation | 2.48.8 |
 | **soar-agent** | Lightweight endpoint agent v0.4.0: FIM, `process_chain.rs`, SHA-256, Quarantine Vault, scan | Rust (`agent-rs/`) |
 | **fleet-monitor** | Control plane API, SQLite store, VT/OSINT cache, RBAC (`token_version`) & M2M keys | Python 3.12 stdlib (`scripts/fleet/`) |
-| **dashboard** | Wazuh-style Web UI, `/install` portal, auth & RBAC API proxy | Next.js 16.5 (App Router) |
+| **dashboard** | `str8` Web UI, `/install` portal, auth & RBAC API proxy | Next.js 16.5 (App Router) |
 | **soar_mcp_server.py** | JSON-RPC 2.0 stdio MCP server for external AI agents | Python 3 stdlib |
 | **misp-index & alert-log** | CIRCL OSINT MISP feed sync and outbound Telegram alert observability | Python 3.12 stdlib |
 | **Cloudflare Zero Trust** | Tunnel ingress + Cloudflare Access SSO and session logout (`/cdn-cgi/access/logout`) | Cloudflare Access |
@@ -199,12 +199,12 @@ English guides live in [`docs/en/`](docs/en/), while extended academic evaluatio
 ## Repository Structure
 
 ```text
-soar-project/
+str8/
 ├── docker-compose.yml              # n8n, fleet-monitor, dashboard, soar-indexer, health-monitor, poller, misp-index
 ├── wazuh-docker/single-node/       # Optional legacy Wazuh manager + indexer + dashboard
 ├── agent-rs/                       # soar-agent v0.4.0 (Rust): FIM, process_chain.rs, Quarantine Vault, scan
 ├── soar-indexer-rs/                # Native Rust OpenSearch-compatible indexer (Axum + SQLite WAL/FTS5)
-├── dashboard/                      # Next.js 16.5 Web UI (Wazuh/OUI primitives, /install, API proxies)
+├── dashboard/                      # Next.js 16.5 str8 Web UI (OUI primitives, /install, API proxies)
 ├── deploy/                         # setup-server.sh, n8n-setup.py, OS installers, Ansible, NixOS
 ├── scripts/
 │   ├── fleet-monitor.py            # Control plane API, SQLite store, VT/OSINT cache, RBAC, API keys

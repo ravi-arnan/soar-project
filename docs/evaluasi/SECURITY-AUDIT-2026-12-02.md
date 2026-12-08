@@ -1,6 +1,6 @@
 # Laporan Security Audit & Evaluasi Project SOAR (2026-12-02)
 
-Dokumen ini mencatat hasil security audit source code, konfigurasi deployment, dan manajemen dependensi pada repositori `soar-project`, termasuk integrasi **Cloudflare Zero Trust Access**, implementasi **TOTP MFA**, **On-Demand Scan Enrichment**, kontrol **Active Response**, serta perbaikan prioritas yang langsung diterapkan.
+Dokumen ini mencatat hasil security audit source code, konfigurasi deployment, dan manajemen dependensi pada repositori `str8`, termasuk integrasi **Cloudflare Zero Trust Access**, implementasi **TOTP MFA**, **On-Demand Scan Enrichment**, kontrol **Active Response**, serta perbaikan prioritas yang langsung diterapkan.
 
 ---
 

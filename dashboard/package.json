@@ -1,9 +1,9 @@
 {
-  "name": "soar-fleet-dashboard",
+  "name": "str8-dashboard",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Wazuh-style fleet dashboard untuk SOAR project (UI dari wazuh-dashboard-clone, data live dari scripts/fleet-monitor.py)",
+  "description": "str8 Fleet Monitor dashboard (Streamlined Trigger & Response, data live dari scripts/fleet-monitor.py)",
   "engines": {
     "node": ">=22.6"
   },

@@ -1531,7 +1531,7 @@ mod tests {
         // Allowlist 110022 (agy CLI browser open)
         let allow_agy = mk_event(
             r"C:\Windows\System32\rundll32.exe",
-            r"rundll32.exe url.dll,FileProtocolHandler https://github.com/ravi-arnan/soar-project",
+            r"rundll32.exe url.dll,FileProtocolHandler https://github.com/ravi-arnan/str8",
             r"C:\Users\Ravi\AppData\Local\Antigravity\agy.exe",
             "",
         );

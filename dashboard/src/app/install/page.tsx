@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { WuiIcon } from '@/components/wui/WuiIcon';
-import { WazuhLogo } from '@/components/wazuh/WazuhLogo';
-import { AgentInstallerPanel } from '@/components/wazuh/AgentInstallerPanel';
+import { Str8Logo } from '@/components/str8/Str8Logo';
+import { AgentInstallerPanel } from '@/components/str8/AgentInstallerPanel';
 
 export default function PublicAgentInstallPage() {
   const [origin, setOrigin] = useState('https://soar-agent.example.com');
@@ -29,7 +29,7 @@ export default function PublicAgentInstallPage() {
     <div className="min-h-screen bg-[#FAFBFD] text-[#1A1C21] flex flex-col">
       <header className="h-12 bg-white border-b border-[#D3DAE6] flex items-center justify-between px-4 sticky top-0 z-40">
         <div className="flex items-center gap-3 min-w-0">
-          <WazuhLogo className="h-[18px] text-[#1A1C21] shrink-0" width={88} height={21} />
+          <Str8Logo size="sm" className="text-[#1A1C21] shrink-0" />
           <div className="flex items-center gap-1.5 text-[13px] text-[#5A626F] truncate">
             <span className="text-[#8A94A6]">/</span>
             <span>Agents</span>
@@ -53,7 +53,7 @@ export default function PublicAgentInstallPage() {
             Deploy new agent
           </h1>
           <p className="text-[13px] text-[#535966] mt-1">
-            Ikuti langkah berikut untuk memasang baru atau memperbarui endpoint agent SOAR (Linux, Windows, macOS, atau Wazuh Agent).
+            Ikuti langkah berikut untuk memasang baru atau memperbarui endpoint agent str8 (Linux, Windows, dan macOS).
           </p>
         </div>
 
