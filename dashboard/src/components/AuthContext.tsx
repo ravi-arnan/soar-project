@@ -200,10 +200,10 @@ function AuthGateShell({
   children: React.ReactNode;
 }) {
   return (
-    <div className="min-h-screen bg-[#1D74F5] text-[#1A1C21] flex flex-col items-center justify-center px-4 py-8">
+    <div className="min-h-screen bg-[#2A7EFB] text-[#1A1C21] flex flex-col items-center justify-center px-4 py-8">
       <div className="w-full max-w-[390px] flex flex-col items-center">
         <div className="mb-7 flex flex-col items-center text-center">
-          <Str8Logo size="lg" className="text-white" iconColor="#FFFFFF" showTagline />
+          <Str8Logo variant="white" size="lg" />
         </div>
 
         <section className="w-full bg-white border border-white/80 rounded-[4px] shadow-[0_12px_32px_rgba(11,45,107,0.18)] p-6 space-y-4">

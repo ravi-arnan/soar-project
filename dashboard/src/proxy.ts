@@ -36,7 +36,7 @@ export function proxy(request: NextRequest) {
     pathname.startsWith('/_next/') ||
     pathname.startsWith('/images/') ||
     pathname === '/favicon.ico' ||
-    pathname === '/icon.svg' ||
+    pathname === '/icon.png' ||
     pathname === '/robots.txt'
   ) {
     return NextResponse.next();

@@ -968,7 +968,7 @@ export function SecurityEventsDashboard({
                 <th className="py-2.5 px-2 whitespace-nowrap">Status</th>
                 <th className="py-2.5 px-2 text-center whitespace-nowrap">Level</th>
                 <th className="py-2.5 px-2 text-right whitespace-nowrap">Severity</th>
-                <th className="py-2.5 px-2.5 text-right whitespace-nowrap sticky right-0 bg-[#FAFBFD] border-l border-[#EBEFF5]">
+                <th className="py-2.5 px-2.5 text-right whitespace-nowrap sticky right-0 bg-[#FAFBFD]">
                   Aksi
                 </th>
               </tr>
@@ -1107,7 +1107,7 @@ export function SecurityEventsDashboard({
                       <td className="py-2 px-2 text-right font-medium text-[#5A626F] whitespace-nowrap">
                         {row.severity}
                       </td>
-                      <td className="py-2 px-2.5 text-right whitespace-nowrap sticky right-0 bg-white group-hover:bg-[#FAFBFD] border-l border-[#EBEFF5]">
+                      <td className="py-2 px-2.5 text-right whitespace-nowrap sticky right-0 bg-white group-hover:bg-[#FAFBFD]">
                         {(() => {
                           const st = arState[row.id];
                           const dom = row.rawUrl ? domainOf(row.rawUrl) : '';
