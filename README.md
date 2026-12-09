@@ -1,12 +1,14 @@
 <div align="center">
 
+<img src="dashboard/public/images/str8-brand.jpeg" alt="str8 - Security Threat Response" width="680" />
+
 # str8 (Security Threat Response)
 
 **Autonomous AI-Driven Security Orchestration, Automation, and Response Platform Built on Native Rust Core (`soar-agent` + `soar-indexer-rs` + `soar-flow`), Legacy Compatibility, and Human-in-the-Loop Governance**
 
 [![Status](https://img.shields.io/badge/status-active-success)](#)
-[![Release](https://img.shields.io/badge/release-v1.1.0-006BB4)](https://github.com/ravi-arnan/str8/releases/tag/v1.1.0)
-[![CI](https://github.com/ravi-arnan/str8/actions/workflows/ci.yml/badge.svg)](https://github.com/ravi-arnan/str8/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/release-v1.1.0-006BB4)](https://github.com/str8sec/str8/releases/tag/v1.1.0)
+[![CI](https://github.com/str8sec/str8/actions/workflows/ci.yml/badge.svg)](https://github.com/str8sec/str8/actions/workflows/ci.yml)
 [![Architecture](https://img.shields.io/badge/architecture-Rust_Native_SOAR-006BB4)](#core-focus-agentic-driven-soar)
 [![Orchestrator](https://img.shields.io/badge/soar--flow-Rust-000000?logo=rust&logoColor=white)](soar-flow-workflows/)
 [![Legacy](https://img.shields.io/badge/n8n_baseline-2.48.8-EA4B71?logo=n8n&logoColor=white)](n8n-workflows/)
@@ -240,11 +242,5 @@ cargo test --manifest-path soar-indexer-rs/Cargo.toml
 
 ## License
 
-Open-source academic project. Individual components follow their respective upstream licenses:
+Open-source project. Individual components follow their respective upstream licenses:
 **Wazuh** (GPLv2), **n8n** (Sustainable Use License), **soar-agent Rust** (GPL-2.0).
-
-<div align="center">
-
-Developed as an Undergraduate Thesis Project by **Ravi Arnan Irianto**, Information Technology, Udayana University.
-
-</div>

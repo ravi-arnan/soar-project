@@ -315,7 +315,7 @@ export function AgentsManagement({
               </button>
             ) : (
               <a
-                href="https://github.com/ravi-arnan/str8/tree/main/deploy"
+                href="https://github.com/str8sec/str8/tree/main/deploy"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1 text-[#006BB4] hover:underline font-medium"

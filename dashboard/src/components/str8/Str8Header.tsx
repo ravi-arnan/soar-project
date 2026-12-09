@@ -124,11 +124,10 @@ export const Str8Header = React.memo(function Str8Header({
           </button>
 
           <div
-            className="flex items-center gap-1 cursor-pointer"
+            className="flex items-center cursor-pointer"
             onClick={() => breadcrumbs[0]?.onClick?.()}
           >
             <Str8Logo size="sm" className="text-[#1A1C21]" />
-            <WuiIcon type="arrowDown" size="s" className="text-[#69707D]" />
           </div>
 
           <div className="flex items-center gap-1.5 text-[13px] text-[#5A626F]">
@@ -379,7 +378,7 @@ export const Str8Header = React.memo(function Str8Header({
                   </div>
                   <div className="py-1 text-[12px]">
                     <a
-                      href="https://github.com/ravi-arnan/str8"
+                      href="https://github.com/str8sec/str8"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex items-center justify-between px-3 py-2 text-[#1A1C21] hover:bg-[#F5F7FA] transition-colors"
