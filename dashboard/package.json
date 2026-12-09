@@ -36,7 +36,7 @@
     "@types/node": "^24",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "eslint": "^9.39.5",
+    "eslint": "^10.16.0",
     "eslint-config-next": "^16.5.0",
     "shadcn": "^4.1.0",
     "tailwindcss": "^4",
