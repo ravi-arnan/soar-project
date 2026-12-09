@@ -9,8 +9,8 @@
 [![Status](https://img.shields.io/badge/status-active-success)](#)
 [![Release](https://img.shields.io/badge/release-v1.1.0-006BB4)](https://github.com/str8sec/str8/releases/tag/v1.1.0)
 [![CI](https://github.com/str8sec/str8/actions/workflows/ci.yml/badge.svg)](https://github.com/str8sec/str8/actions/workflows/ci.yml)
-[![Architecture](https://img.shields.io/badge/architecture-Rust_Native_SOAR-006BB4)](#core-focus-agentic-driven-soar)
-[![Orchestrator](https://img.shields.io/badge/soar--flow-Rust-000000?logo=rust&logoColor=white)](soar-flow-workflows/)
+[![Architecture](https://img.shields.io/badge/architecture-Rust_Native_SOAR-006BB4)](#architecture)
+[![Orchestrator](https://img.shields.io/badge/str8--flow-Rust-000000?logo=rust&logoColor=white)](https://github.com/str8sec/str8-flow)
 [![Legacy](https://img.shields.io/badge/n8n_baseline-2.48.8-EA4B71?logo=n8n&logoColor=white)](n8n-workflows/)
 [![Agent](https://img.shields.io/badge/soar--agent-Rust-000000?logo=rust&logoColor=white)](agent-rs/)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC_2.0-017D73)](scripts/soar_mcp_server.py)
@@ -21,22 +21,85 @@ Autonomous threat reasoning, multi-source threat intelligence consensus, externa
 
 </div>
 
+str8 is an open-source Security Threat Response (SOAR) platform for automated threat detection, AI-assisted triage, and active endpoint containment across Linux, Windows, and macOS workloads.
+
+The platform combines a lightweight Rust endpoint agent (`soar-agent`), a native Rust workflow orchestrator (`str8-flow`) with n8n compatibility, an OpenSearch-compatible SQLite WAL/FTS5 indexer (`soar-indexer-rs`), a Python control plane (`fleet-monitor`), and a modern Web User Interface (`WUI`) for real-time observability and analyst governance.
+
 ---
 
-## Core Focus: Agentic-Driven SOAR
+## str8 capabilities
 
-Instead of relying purely on static `if-then` playbooks, this project places **AI agents at the center of alert triage, context synthesis, and response orchestration**, constrained by strict operational guardrails:
+A brief overview of the core security and orchestration capabilities built into str8.
 
-1. **AI Reasoning & Dynamic Multi-Provider Engine**:
-   Every incident passing pre-scan filters is analyzed by an AI agent to produce structured reasoning, **MITRE ATT&CK** technique mapping, and containment recommendations. Primary and fallback providers (`Google Gemini`, `OpenAI GPT`, `Anthropic Claude`, `Pollinations`, `Experiential Labs`, and OpenAI-compatible custom endpoints such as `Ollama`, `Groq`, or `vLLM`), along with **Saved API Keys** and live model discovery, are configurable at runtime through the Dashboard Settings UI without restarting services.
-2. **External AI Agent Access via MCP & Scoped API Keys**:
-   Includes a pure Python stdlib **SOAR MCP Server** ([`scripts/soar_mcp_server.py`](scripts/soar_mcp_server.py)) implementing JSON-RPC 2.0 over stdio, paired with granular scoped API keys (`read:fleet`, `read:intel`, `write:actions`) and a copy-ready **Agent Setup Prompt** in the dashboard. External AI agents such as Antigravity (`agy`), Claude Code, Codex, Cursor, and OpenCode can inspect fleet health, query IoC reputations, and trigger Active Response actions programmatically.
-3. **Confidence-Based Escalation & Anti-Overreaction**:
-   - **CRITICAL / High Confidence**: Autonomous execution of containment (`quarantine` or `sinkhole`) with real-time Telegram reporting.
-   - **HIGH / Ambiguous**: The agent prepares full reasoning and mitigation context, then delegates final execution to a human analyst via **Human-in-the-Loop (HITL)** approval controls in Telegram and the Dashboard.
-   - **INFO / Benign**: Routine OS and baseline artifacts are classified cleanly without quarantine actions or noisy external OSINT lookups, keeping analysts focused on real threats.
-4. **Lightweight Cross-Platform Endpoint Telemetry (`soar-agent` v0.4.0 + `soar-indexer-rs`)**:
-   Endpoints run a lightweight Rust agent ([`agent-rs/`](agent-rs/)) supporting Linux, Windows, and macOS with built-in Sysmon `process_chain.rs` detection (`110001-110044`), local **Quarantine Vault** manifest sync, and `14-20 ms` ACK reporting. On the server, `soar-indexer-rs` ([`soar-indexer-rs/`](soar-indexer-rs/)) provides OpenSearch-compatible indexing over SQLite WAL/FTS5 in `39.57 MiB` RAM (eliminating the ~2.6 GiB JVM/Wazuh overhead when `WAZUH_ENABLED=false`, while retaining full Wazuh compatibility). Only metadata and SHA-256 hashes leave the endpoint; raw file contents are never uploaded.
+**Autonomous AI triage & multi-provider reasoning**
+
+Every incident passing noise pre-filters is analyzed by an AI agent to produce structured reasoning, **MITRE ATT&CK** technique mapping, and containment recommendations. Primary and fallback providers (`Google Gemini`, `OpenAI GPT`, `Anthropic Claude`, `Pollinations`, `Experiential Labs`, and OpenAI-compatible custom endpoints such as `Ollama`, `Groq`, or `vLLM`), along with **Saved API Keys** and live model discovery, are configurable at runtime through the Dashboard Settings UI without restarting services.
+
+**Endpoint detection & process-chain telemetry**
+
+Endpoints run the lightweight cross-platform Rust agent ([`agent-rs/`](agent-rs/)) supporting Linux, Windows, and macOS with built-in Sysmon `process_chain.rs` behavioral detection (`110001-110044`), LOLBin/ransomware pre-encryption rules, and `14-20 ms` ACK reporting. Only file metadata and SHA-256 hashes leave the endpoint; raw file contents are never uploaded.
+
+**File integrity monitoring (FIM)**
+
+str8 monitors designated directories (`~/Downloads`, `~/Desktop`, USB mounts, and canary decoys), tracking changes in content hashes (`MD5`, `SHA1`, `SHA256`), permissions, ownership, inode, and timestamps. Each file event pairs host forensics with OSINT reputation pivots and one-click Active Response controls.
+
+**Multi-source threat intelligence consensus**
+
+Suspicious hashes and URLs are checked against a differential-TTL SQLite verdict cache (7 days malicious, 24 hours clean, 6 hours unknown), then evaluated via multi-source consensus across VirusTotal, MalwareBazaar, local MISP OSINT feeds, AlienVault OTX, Google Safe Browsing, and URLScan.io. Routine OS and baseline artifacts are suppressed cleanly to eliminate alert fatigue.
+
+**Active response & Quarantine Vault**
+
+Autonomous and analyst-approved countermeasures isolate malicious files into a locked **Quarantine Vault** (`chmod 0000` / Windows ACLs) and sinkhole phishing domains at the host level. Endpoint quarantine state stays synchronized with `agent_quarantine_manifest` for reversible one-click restoration and full auditability.
+
+**Human-in-the-Loop (HITL) governance**
+
+Confidence-based escalation ensures `CRITICAL` high-confidence threats are contained instantaneously, while `HIGH` or ambiguous incidents prepare full AI reasoning and mitigation context for human analyst approval via interactive Telegram callbacks or the Web Console HITL queue.
+
+**Native Rust core (`str8-flow` + `soar-indexer-rs`)**
+
+[`soar-indexer-rs`](soar-indexer-rs/) provides OpenSearch-compatible indexing over SQLite WAL/FTS5 in `39.57 MiB` RAM (eliminating ~2.6 GiB JVM/Wazuh overhead when `WAZUH_ENABLED=false`), paired with [`str8-flow`](https://github.com/str8sec/str8-flow) for sub-millisecond Rust workflow orchestration (`5.49 MiB` idle RAM) while retaining full legacy `n8n` and `Wazuh` compatibility.
+
+**External AI agent integration (MCP & Scoped API Keys)**
+
+Includes a pure Python stdlib **SOAR MCP Server** ([`scripts/soar_mcp_server.py`](scripts/soar_mcp_server.py)) implementing JSON-RPC 2.0 over stdio, paired with dual-channel 2FA-gated scoped API keys (`read:fleet`, `read:intel`, `write:actions`) and a copy-ready **Agent Setup Prompt** for Antigravity (`agy`), Claude Code, Codex, Cursor, and OpenCode.
+
+---
+
+## WUI
+
+The str8 Web User Interface (`WUI`) provides a unified security console for alert investigation, endpoint forensics, MITRE ATT&CK coverage, fleet topology, and active containment.
+
+**Authentication & Zero Trust Gate**
+
+![str8 Login](docs/screenshots/str8-login.png)
+
+**Modules overview**
+
+![Modules overview](docs/screenshots/str8-overview.png)
+
+**Security events**
+
+![Security events](docs/screenshots/str8-events.png)
+
+**Integrity monitoring**
+
+![Integrity monitoring](docs/screenshots/str8-fim.png)
+
+**Threat intelligence & AI reasoning**
+
+![Threat Intel](docs/screenshots/str8-threat-intel.png)
+
+**MITRE ATT&CK Matrix**
+
+![MITRE ATT&CK](docs/screenshots/str8-mitre.png)
+
+**Network map**
+
+![Network map](docs/screenshots/str8-network-map.png)
+
+**Fleet agents**
+
+![Fleet agents](docs/screenshots/str8-agents.png)
 
 ---
 
@@ -183,7 +246,7 @@ Detailed empirical comparisons are documented in [`docs/ilmiah/N8N-VS-SHUFFLE.md
 
 ## Documentation Index
 
-English guides live in [`docs/en/`](docs/en/), while extended academic evaluation and thesis engineering notes in [`docs/`](docs/) are maintained in Indonesian:
+English guides live in [`docs/en/`](docs/en/), while extended evaluation and engineering notes in [`docs/`](docs/) are maintained in Indonesian:
 
 | Document | Language | Purpose |
 |----------|----------|---------|
