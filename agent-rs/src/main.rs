@@ -711,6 +711,13 @@ fn should_ignore(path: &Path) -> bool {
     if fname == "desktop.ini" || fname == "thumbs.db" || fname == ".ds_store" {
         return true;
     }
+    // File staging sementara Chromium di Linux (mis. .org.chromium.Chromium.2fzoj6)
+    let orig_fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if let Some(suffix) = orig_fname.strip_prefix(".org.chromium.Chromium.") {
+        if suffix.len() == 6 && suffix.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return true;
+        }
+    }
     const NOISY_EXT: &[&str] = &[
         ".ds_store",
         ".thumbs.db",
@@ -2570,14 +2577,17 @@ mod tests {
             "/home/ravi/Downloads/video.download",
             "/home/ravi/Downloads/a.opdownload",
             "/home/ravi/Downloads/b.filepart",
+            "/home/ravi/Downloads/.org.chromium.Chromium.2fzoj6",
         ] {
             assert!(should_ignore(Path::new(p)), "harus diabaikan: {p}");
         }
-        // File final (hasil rename) tetap lolos.
+        // File final (hasil rename) maupun nama mirip dengan ekstensi tetap lolos.
         for p in [
             "C:\\Users\\Toshiba L735\\Downloads\\qHzgjWFa.zip",
             "/home/ravi/Downloads/garuda.jpg",
             "/home/ravi/Downloads/laporan.xlsx",
+            "/home/ravi/Downloads/.org.chromium.Chromium.sh",
+            "/home/ravi/Downloads/.org.chromium.Chromium.payload.exe",
         ] {
             assert!(!should_ignore(Path::new(p)), "jangan diabaikan: {p}");
         }
