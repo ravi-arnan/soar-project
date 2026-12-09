@@ -1,4 +1,4 @@
-name: SOAR CI
+name: str8 CI
 
 on:
   push:
@@ -87,6 +87,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run Gitleaks CLI (OSS)
+        run: |
+          VER=8.30.1
+          TAR="gitleaks_${VER}_linux_x64.tar.gz"
+          BASE="https://github.com/gitleaks/gitleaks/releases/download/v${VER}"
+          curl -fsSL "${BASE}/${TAR}" -o "/tmp/${TAR}"
+          curl -fsSL "${BASE}/gitleaks_${VER}_checksums.txt" -o /tmp/checksums.txt
+          (cd /tmp && grep " ${TAR}$" checksums.txt | sha256sum -c -)
+          tar -xzf "/tmp/${TAR}" -C /tmp gitleaks
+          /tmp/gitleaks git . --redact -v

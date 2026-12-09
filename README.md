@@ -112,9 +112,9 @@ Four core architectural layers:
 | Layer | Components & Responsibilities |
 |-------|-------------------------------|
 | **Endpoint Fleet** | `soar-agent` v0.4.0 (Rust: FIM for `~/Downloads`, `~/Desktop`, USB; native `process_chain.rs` Sysmon Event ID 1 rules `110001-110044`; SHA-256 hashing; local Quarantine Vault + manifest heartbeat sync; on-demand scan; command ACKs) and optional `Wazuh Agent` (legacy/hybrid mode when `WAZUH_ENABLED=true`). |
-| **Agentic Orchestration & AI** | `n8n` (playbook orchestration, deduplication, selective media triage), Multi-Provider AI Engine (dynamic Primary + Fallback LLM routing), and `soar_mcp_server.py` (MCP interface for external AI agents). |
+| **Agentic Orchestration & AI** | `str8-flow` (Native Rust orchestrator, `5.49 MiB` idle RAM) / `n8n` (legacy compatibility), Multi-Provider AI Engine (dynamic Primary + Fallback LLM routing), and `soar_mcp_server.py` (MCP interface for external AI agents). |
 | **Control Plane & Threat Intel** | `fleet-monitor` (Python stdlib + modular [`scripts/fleet/`](scripts/fleet/): SQLite durable event store, differential TTL verdict cache, Active Response command queue, RBAC with `token_version` revalidation, M2M API keys), `soar-indexer-rs` (Rust Axum + SQLite WAL/FTS5 `:9200` indexer), `misp-index` (CIRCL OSINT feed), VirusTotal, MalwareBazaar, AlienVault OTX, Google Safe Browsing, and URLScan.io. |
-| **Dashboard & HITL Interface** | Next.js 16.5 Web UI styled after Wazuh Dashboard (`WUI`), public zero-config agent installer portal (`/install`), `fleet-tui.py` (SSH curses TUI), and bidirectional Telegram Bot (`tg-callback-poller.py` + `alert-log.py`). |
+| **Dashboard & HITL Interface** | Next.js 16.5 `str8` Web UI (`WUI`), public zero-config agent installer portal (`/install`), `fleet-tui.py` (SSH curses TUI), and bidirectional Telegram Bot (`tg-callback-poller.py` + `alert-log.py`). |
 
 Detailed architecture and flow references: [`docs/arsitektur/ARCHITECTURE.md`](docs/arsitektur/ARCHITECTURE.md), [`docs/arsitektur/FLOW.md`](docs/arsitektur/FLOW.md), [`docs/panduan/PANDUAN-DIAGRAM.md`](docs/panduan/PANDUAN-DIAGRAM.md).
 
@@ -122,7 +122,7 @@ Detailed architecture and flow references: [`docs/arsitektur/ARCHITECTURE.md`](d
 
 ## End-to-End Workflow
 
-1. **Endpoint Detection**: A new or modified file is detected on an endpoint; `soar-agent` computes its SHA-256 hash and sends a lightweight payload (1-2 KB) to the n8n webhook.
+1. **Endpoint Detection**: A new or modified file is detected on an endpoint; `soar-agent` computes its SHA-256 hash and sends a lightweight payload (1-2 KB) to the `str8-flow` (or `n8n`) orchestrator webhook.
 2. **Noise Filtering & Deduplication**: Temporary browser artifacts (`*.part`, `*.crdownload`), 0-byte files, post-quarantine delete events, and 5-minute duplicates are dropped before consuming external API quota.
 3. **Threat Intel Synthesis**: Hashes are checked against the SQLite verdict cache (differential TTL: 7 days malicious, 24 hours clean, 6 hours unknown), then evaluated via multi-source consensus across VirusTotal, MalwareBazaar, MISP OSINT, and AlienVault OTX (or Google Safe Browsing + URLScan.io for phishing URLs).
 4. **AI Agent Triage**: The active LLM generates contextual reasoning, MITRE ATT&CK mapping, and response recommendations, automatically failing over to the fallback provider if needed.
@@ -149,9 +149,10 @@ Additional modules: **Overview Hub**, **Agents Management & Detail** (with host 
 
 | Component | Role | Baseline |
 |-----------|------|----------|
+| **str8-flow** | Native Rust SOAR workflow engine (`native-core` profile, Axum + SQLite WAL + React Flow) | Rust ([`str8sec/str8-flow`](https://github.com/str8sec/str8-flow)) |
 | **soar-indexer-rs** | Native Rust Core (`H6`): Axum + SQLite WAL/FTS5 OpenSearch-compatible indexer (`:9200`) | Rust (`soar-indexer-rs/`) |
 | **Wazuh Manager & Indexer** | Optional legacy SIEM / OpenSearch backend (`WAZUH_ENABLED=true`) | 4.14.10 |
-| **n8n** | Webhook playbook orchestration and workflow automation | 2.48.8 |
+| **n8n** | Optional legacy playbook orchestration engine | 2.48.8 |
 | **soar-agent** | Lightweight endpoint agent v0.4.0: FIM, `process_chain.rs`, SHA-256, Quarantine Vault, scan | Rust (`agent-rs/`) |
 | **fleet-monitor** | Control plane API, SQLite store, VT/OSINT cache, RBAC (`token_version`) & M2M keys | Python 3.12 stdlib (`scripts/fleet/`) |
 | **dashboard** | `str8` Web UI, `/install` portal, auth & RBAC API proxy | Next.js 16.5 (App Router) |
@@ -168,7 +169,7 @@ Additional modules: **Overview Hub**, **Agents Management & Detail** (with host 
 # Copy .env.example to .env and populate required tokens and API keys
 cp .env.example .env
 
-# Run idempotent server bootstrap (Wazuh certs, Docker Compose, n8n workflow sync)
+# Run idempotent server bootstrap (Docker Compose, Native Rust Core / legacy n8n workflow sync)
 bash deploy/setup-server.sh
 ```
 
@@ -265,12 +266,15 @@ English guides live in [`docs/en/`](docs/en/), while extended evaluation and eng
 
 ```text
 str8/
-├── docker-compose.yml              # n8n, fleet-monitor, dashboard, soar-indexer, health-monitor, poller, misp-index
+├── LICENSE                         # GNU GPL v2.0 license
+├── docker-compose.yml              # soar-flow, fleet-monitor, dashboard, soar-indexer, health-monitor, poller, misp-index
 ├── wazuh-docker/single-node/       # Optional legacy Wazuh manager + indexer + dashboard
 ├── agent-rs/                       # soar-agent v0.4.0 (Rust): FIM, process_chain.rs, Quarantine Vault, scan
 ├── soar-indexer-rs/                # Native Rust OpenSearch-compatible indexer (Axum + SQLite WAL/FTS5)
+├── soar-flow-workflows/            # Declarative playbooks for str8-flow (native Rust orchestrator)
+├── n8n-workflows/                  # Legacy n8n baseline playbooks
 ├── dashboard/                      # Next.js 16.5 str8 Web UI (OUI primitives, /install, API proxies)
-├── deploy/                         # setup-server.sh, n8n-setup.py, OS installers, Ansible, NixOS
+├── deploy/                         # setup-server.sh, soar-flow-setup.py, n8n-setup.py, OS installers, Ansible, NixOS
 ├── scripts/
 │   ├── fleet-monitor.py            # Control plane API, SQLite store, VT/OSINT cache, RBAC, API keys
 │   ├── fleet/                      # Modular control-plane packages (ai_providers, users_cf, enrollment, soc_ops, security, totp, installers, scan_enrichment)
@@ -292,7 +296,7 @@ str8/
 # Dashboard unit tests (40/40), ESLint, TypeScript check, and Next.js production build
 npm --prefix dashboard run check
 
-# Full Python Backend, SOC Ops, MCP, AR & Setup test suites (258/258 in scripts, 7/7 in deploy)
+# Full Python Backend, SOC Ops, MCP, AR & Setup test suites (279/279 in scripts, 13/13 in deploy)
 python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 -m unittest discover -s deploy -p 'test_*.py'
 
@@ -305,5 +309,5 @@ cargo test --manifest-path soar-indexer-rs/Cargo.toml
 
 ## License
 
-Open-source project. Individual components follow their respective upstream licenses:
-**Wazuh** (GPLv2), **n8n** (Sustainable Use License), **soar-agent Rust** (GPL-2.0).
+Licensed under the **GNU General Public License v2.0** ([`LICENSE`](LICENSE)). Individual components and optional integrations follow their respective licenses:
+**soar-agent / soar-indexer-rs** (GPL-2.0), **Wazuh** (GPLv2), **str8-flow** (Apache-2.0 / MIT via `z8run`), **n8n** (Sustainable Use License).

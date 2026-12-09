@@ -39,7 +39,7 @@ Quick-start guide for deploying the **Agentic-Driven Open-Source SOAR** stack (`
    > **Note for NixOS hosts**: Add `networking.firewall.trustedInterfaces = [ "docker0" "br-+" ];` in `/etc/nixos/configuration.nix` so Docker containers can communicate across compose bridges.
 
 3. **Verify Live Services**:
-   - `n8n`: `http://127.0.0.1:5678/healthz`
+   - `str8-flow` (`native-core` profile): `http://127.0.0.1:7700/healthz` (or legacy `n8n` at `http://127.0.0.1:5678/healthz`)
    - `fleet-monitor`: `http://127.0.0.1:8080/healthz`
    - `soar-indexer-rs` (H6 Native Core): `http://127.0.0.1:9200/healthz`
    - `misp-index`: `http://127.0.0.1:8090/healthz`
@@ -65,14 +65,14 @@ Newly enrolled agents appear under **Pending Approvals** in the dashboard and re
 Run all unit tests across the three runtimes before deploying changes:
 
 ```bash
-# 1. Python Backend, SOC Ops, MCP, AR & Setup (258 tests in scripts, 7 in deploy)
+# 1. Python Backend, SOC Ops, MCP, AR & Setup (279 tests in scripts, 13 in deploy)
 python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 -m unittest discover -s deploy -p 'test_*.py'
 
 # 2. Next.js Dashboard (40 unit tests across 9 suites, ESLint, TypeScript, production build)
 npm --prefix dashboard run check
 
-# 3. Rust soar-agent & soar-indexer-rs workspaces (30+3 and 4 unit tests)
+# 3. Rust soar-agent & soar-indexer-rs workspaces (36+3 and 5 unit tests)
 cargo test --manifest-path agent-rs/Cargo.toml
 cargo test --manifest-path soar-indexer-rs/Cargo.toml
 ```
