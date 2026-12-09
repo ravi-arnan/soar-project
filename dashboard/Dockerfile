@@ -1,4 +1,4 @@
-# Dashboard fleet str8 (Streamlined Trigger & Response) - output standalone Next.js.
+# Dashboard fleet str8 (Security Threat Response) - output standalone Next.js.
 # Build: docker build -t soar-fleet-dashboard:latest ./dashboard
 #
 # FLEET_API_URL di-bake ke rewrites next.config.ts SAAT next build (destination

@@ -867,7 +867,7 @@ export const Str8Header = React.memo(function Str8Header({
                   str8 Fleet Monitor
                 </h3>
                 <p className="text-[11px] text-[#535966]">
-                  Streamlined Trigger &amp; Response
+                  Security Threat Response
                 </p>
               </div>
               <button

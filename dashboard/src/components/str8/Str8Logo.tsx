@@ -14,7 +14,7 @@ export function Str8Logo({
 }: Str8LogoProps) {
   const isWhite = variant === 'white';
   const src = isWhite ? '/images/str8-logo-white.png' : '/images/str8-logo-dark.png';
-  const intrinsicWidth = isWhite ? 1376 : 1174;
+  const intrinsicWidth = isWhite ? 1378 : 1174;
   const intrinsicHeight = isWhite ? 526 : 380;
 
   const heightClass =
@@ -23,7 +23,7 @@ export function Str8Logo({
   return (
     <Image
       src={src}
-      alt="str8 - Streamlined Trigger & Response"
+      alt="str8 - Security Threat Response"
       width={intrinsicWidth}
       height={intrinsicHeight}
       priority

@@ -1,6 +1,6 @@
 <div align="center">
 
-# str8 (Streamlined Trigger & Response)
+# str8 (Security Threat Response)
 
 **Autonomous AI-Driven Security Orchestration, Automation, and Response Platform Built on Native Rust Core (`soar-agent` + `soar-indexer-rs` + `soar-flow`), Legacy Compatibility, and Human-in-the-Loop Governance**
 

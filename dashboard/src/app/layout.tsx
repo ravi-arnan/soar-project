@@ -2,9 +2,9 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "str8 - Streamlined Trigger & Response",
+  title: "str8 - Security Threat Response",
   description:
-    "str8 Security Console (Streamlined Trigger & Response): status agent, security events, integrity monitoring, threat intelligence, dan orkestrasi otomatis.",
+    "str8 Security Console (Security Threat Response): status agent, security events, integrity monitoring, threat intelligence, dan orkestrasi otomatis.",
 };
 
 export const viewport: Viewport = {
