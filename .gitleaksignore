@@ -1,0 +1,6 @@
+# Synthetic test-fixture API key strings in unit tests (not real credentials)
+29274a9c83c02bd0fc5fbbe271ada445c2fb7796:scripts/test_dynamic_settings.py:generic-api-key:508
+ee2b68da35b3a50c00931bd89deb0e0d8ac8b466:scripts/test_dynamic_settings.py:generic-api-key:358
+8101b284db764b7cd1ad2da0f0e0e1f9b699fe5a:scripts/test_dynamic_settings.py:generic-api-key:122
+8101b284db764b7cd1ad2da0f0e0e1f9b699fe5a:scripts/test_dynamic_settings.py:generic-api-key:268
+fe5a9cec4666499adbc6816e2140a2a21d281129:scripts/test_dynamic_settings.py:generic-api-key:92
