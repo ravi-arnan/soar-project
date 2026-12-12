@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Alur Notifikasi Telegram</title>
+  <title>Desain Integrasi Telegram Bot</title>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    :root { --color-paper:#f5f5f5; --color-ink:#2d3142; --color-muted:#4f5d75; --color-accent:#eb6c36;
+    :root { --color-paper:#f5f5f5; --color-ink:#2d3142; --color-muted:#374151; --color-accent:#eb6c36;
       --font-sans:'Geist', system-ui, sans-serif; --font-serif:'Instrument Serif','Noto Serif',serif;
       --font-mono:'Geist Mono', ui-monospace, monospace; }
     body { font-family: var(--font-sans); background: var(--color-paper); color: var(--color-ink);
@@ -25,86 +25,79 @@
 <body>
   <div class="frame">
     <p class="eyebrow">Flowchart · Diagram Design</p>
-    <h1>Alur Notifikasi dan Respons Telegram</h1>
+    <h1>Desain Integrasi Telegram Bot dan Eskalasi HITL</h1>
 
     <div class="diagram-container">
-      <svg viewBox="0 0 760 920" xmlns="http://www.w3.org/2000/svg" role="img"
+      <svg viewBox="0 0 760 850" xmlns="http://www.w3.org/2000/svg" role="img"
            aria-labelledby="tg-title tg-desc">
-        <title id="tg-title">Alur dari log endpoint sampai notifikasi dan respons Telegram</title>
-        <desc id="tg-desc">Log dari endpoint diproses Wazuh Manager lalu n8n. Bila terdeteksi anomali, severity dan pengayaan dihitung, lalu sebuah notifikasi Telegram dikirim: severity tinggi membuka tombol keputusan, severity sedang dikirim sebagai informasi senyap. Bila tidak ada anomali, proses berhenti senyap. Respons analis mengeksekusi karantina berkas atau menandainya false positive.</desc>
+        <title id="tg-title">Alur integrasi Telegram Bot, callback poller, dan audit keputusan</title>
+        <desc id="tg-desc">Event dari soar-agent diindeks soar-indexer-rs dan diproses soar-flow/n8n. Jika terindikasi ancaman, dilakukan pengayaan threat intel dan LLM RAG, diklasifikasikan otonominya (Auto-Critical/High atau HITL Pending Decision ber-SLA 15 menit), dikirim ke Telegram Bot beserta inline keyboard yang dijembatani tg-callback-poller, lalu dieksekusi di Vault/Sinkhole dan dicatat di alert-log.</desc>
         <defs>
-          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#374151"/></marker>
           <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/></marker>
         </defs>
 
         <rect width="100%" height="100%" fill="#f5f5f5"/>
 
-        <!-- Connectors + labels first -->
-        <line x1="300" y1="104" x2="300" y2="128" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
-        <line x1="300" y1="192" x2="300" y2="216" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
-        <line x1="300" y1="280" x2="300" y2="304" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
-        <line x1="300" y1="376" x2="300" y2="420" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
-        <rect x="306" y="392" width="26" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="319" y="401" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">YA</text>
+        <!-- Connectors (box x=100, w=360, cx=280) -->
+        <line x1="280" y1="96" x2="280" y2="118" stroke="#374151" stroke-width="1.3" marker-end="url(#arrow)"/>
+        <line x1="280" y1="178" x2="280" y2="200" stroke="#374151" stroke-width="1.3" marker-end="url(#arrow)"/>
+        <line x1="280" y1="260" x2="280" y2="282" stroke="#374151" stroke-width="1.3" marker-end="url(#arrow)"/>
 
-        <line x1="450" y1="340" x2="560" y2="340" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
-        <rect x="482" y="334" width="44" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="504" y="343" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">TIDAK</text>
-        <text x="566" y="344" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" letter-spacing="0.04em">SELESAI — senyap</text>
+        <line x1="280" y1="350" x2="280" y2="392" stroke="#374151" stroke-width="1.3" marker-end="url(#arrow)"/>
+        <rect x="288" y="362" width="32" height="16" rx="2" fill="#f5f5f5"/>
+        <text x="304" y="374" fill="#3d4759" font-size="9.5" font-weight="600" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">YA</text>
 
-        <line x1="300" y1="492" x2="300" y2="536" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
-        <line x1="300" y1="608" x2="300" y2="660" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
-        <rect x="306" y="626" width="92" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="352" y="635" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CRITICAL/HIGH</text>
+        <line x1="460" y1="316" x2="564" y2="316" stroke="#374151" stroke-width="1.3" marker-end="url(#arrow)"/>
+        <rect x="486" y="308" width="52" height="16" rx="2" fill="#f5f5f5"/>
+        <text x="512" y="320" fill="#3d4759" font-size="9.5" font-weight="600" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">TIDAK</text>
+        <text x="572" y="320" fill="#374151" font-size="10" font-weight="600" font-family="'Geist Mono', monospace" letter-spacing="0.02em">SELESAI (observe)</text>
 
-        <path d="M450,572 H600 Q608,572 608,580 V690 Q608,698 600,698 H450" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
-        <rect x="612" y="628" width="52" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="638" y="637" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">MEDIUM</text>
+        <line x1="280" y1="456" x2="280" y2="496" stroke="#374151" stroke-width="1.3" marker-end="url(#arrow)"/>
+        <line x1="280" y1="564" x2="280" y2="612" stroke="#374151" stroke-width="1.3" marker-end="url(#arrow)"/>
+        <rect x="288" y="580" width="144" height="16" rx="2" fill="#f5f5f5"/>
+        <text x="360" y="592" fill="#3d4759" font-size="9.5" font-weight="600" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.03em">HITL PENDING (SLA 15m)</text>
 
-        <line x1="300" y1="736" x2="300" y2="784" stroke="#eb6c36" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
-        <rect x="306" y="752" width="96" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="354" y="761" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">ISOLASI/ABAIKAN</text>
+        <path d="M460,530 H584 Q592,530 592,538 V642 Q592,650 584,650 H460" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#arrow)"/>
+        <rect x="598" y="582" width="138" height="16" rx="2" fill="#f5f5f5"/>
+        <text x="667" y="593" fill="#3d4759" font-size="9.5" font-weight="600" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.03em">AUTO-CRITICAL / HIGH</text>
 
-        <!-- Nodes (painted last) -->
-        <rect x="150" y="40" width="300" height="64" rx="6" fill="#f5f5f5"/>
-        <rect x="150" y="40" width="300" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <text x="300" y="66" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">1 · Endpoint</text>
-        <text x="300" y="84" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">agen kirim log (FIM / akses URL)</text>
+        <line x1="280" y1="684" x2="280" y2="730" stroke="#eb6c36" stroke-width="1.3" marker-end="url(#arrow-accent)"/>
+        <rect x="288" y="698" width="166" height="16" rx="2" fill="#f5f5f5"/>
+        <text x="371" y="710" fill="#3d4759" font-size="9.5" font-weight="600" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.03em">CALLBACK q:/a:/f:/pblk:</text>
 
-        <rect x="150" y="128" width="300" height="64" rx="6" fill="#f5f5f5"/>
-        <rect x="150" y="128" width="300" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <text x="300" y="154" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">2 · Wazuh Manager</text>
-        <text x="300" y="172" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">cocokkan aturan · buat alert</text>
+        <!-- Nodes (w=360, x=100, cx=280) -->
+        <rect x="100" y="36" width="360" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="280" y="60" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">1 · Endpoint (soar-agent / Wazuh)</text>
+        <text x="280" y="79" fill="#374151" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle">kirim event FIM · process_chain · URL</text>
 
-        <rect x="150" y="216" width="300" height="64" rx="6" fill="#f5f5f5"/>
-        <rect x="150" y="216" width="300" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <text x="300" y="242" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">3 · Orkestrasi n8n</text>
-        <text x="300" y="260" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">ambil &amp; proses alert</text>
+        <rect x="100" y="118" width="360" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="280" y="142" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">2 · Pengindeksan (soar-indexer-rs)</text>
+        <text x="280" y="161" fill="#374151" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle">simpan event ke SQLite WAL/FTS5 (:9200)</text>
 
-        <rect x="150" y="304" width="300" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="150" y="304" width="300" height="72" rx="6" fill="rgba(79,93,117,0.10)" stroke="#4f5d75" stroke-width="1.2"/>
-        <text x="300" y="334" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">4 · Anomali / ancaman?</text>
-        <text x="300" y="352" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">alert cocok dengan aturan serangan</text>
+        <rect x="100" y="200" width="360" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="280" y="224" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">3 · Orkestrasi (soar-flow / n8n)</text>
+        <text x="280" y="243" fill="#374151" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle">normalisasi · /api/seen &amp; cooldown</text>
 
-        <rect x="150" y="420" width="300" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="150" y="420" width="300" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <text x="300" y="450" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">5 · Klasifikasi &amp; Enrichment</text>
-        <text x="300" y="468" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">severity · VirusTotal/MB · ringkasan LLM</text>
+        <rect x="100" y="282" width="360" height="68" rx="6" fill="rgba(79,93,117,0.10)" stroke="#374151" stroke-width="1.2"/>
+        <text x="280" y="310" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">4 · Anomali / Ancaman?</text>
+        <text x="280" y="329" fill="#374151" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle">cocok dengan aturan serangan (bukan benign)</text>
 
-        <rect x="150" y="536" width="300" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="150" y="536" width="300" height="72" rx="6" fill="rgba(79,93,117,0.10)" stroke="#4f5d75" stroke-width="1.2"/>
-        <text x="300" y="566" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">6 · Severity CRITICAL / HIGH?</text>
-        <text x="300" y="584" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">keyakinan berdasarkan verdict intel</text>
+        <rect x="100" y="392" width="360" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="280" y="418" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">5 · Threat Intel &amp; LLM RAG</text>
+        <text x="280" y="437" fill="#374151" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle">VT · MB · OTX · MISP · GSB + ringkasan</text>
 
-        <rect x="150" y="660" width="300" height="76" rx="6" fill="#f5f5f5"/>
-        <rect x="150" y="660" width="300" height="76" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
-        <text x="300" y="688" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">7 · Notifikasi Telegram</text>
-        <text x="300" y="706" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">tombol Isolasi/Abaikan — atau info senyap</text>
+        <rect x="100" y="496" width="360" height="68" rx="6" fill="rgba(79,93,117,0.10)" stroke="#374151" stroke-width="1.2"/>
+        <text x="280" y="524" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">6 · Tingkat Otonomi Keputusan?</text>
+        <text x="280" y="543" fill="#374151" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle">auto-critical/high vs hitl-review/chain</text>
 
-        <rect x="150" y="784" width="300" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="150" y="784" width="300" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <text x="300" y="814" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">8 · Respons</text>
-        <text x="300" y="832" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">karantina berkas (AR) / tandai false positive</text>
+        <rect x="100" y="612" width="360" height="72" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+        <text x="280" y="640" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">7 · Telegram Bot &amp; Callback Poller</text>
+        <text x="280" y="659" fill="#374151" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle">inline keyboard &lt; 64B + eskalasi SLA 15m</text>
+
+        <rect x="100" y="730" width="360" height="68" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="280" y="758" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">8 · Eksekusi &amp; Audit Keputusan</text>
+        <text x="280" y="777" fill="#374151" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle">Vault / Sinkhole + audit SHA-256 alert-log</text>
       </svg>
     </div>
   </div>
