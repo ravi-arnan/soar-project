@@ -1,10 +1,5 @@
 import { fleetBaseUrl } from "../../../lib/requestGuard.ts";
-import {
-  isValidSession,
-  resolveAuthorizedSession,
-  sessionFromRequest,
-  validLoginToken,
-} from "../../../lib/session.ts";
+import { resolveAuthorizedSession } from "../../../lib/session.ts";
 
 export const runtime = "nodejs";
 
@@ -22,12 +17,6 @@ type CommandPayload = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isDashboardRequestAuthorized(request: Request): boolean {
-  const secret = process.env.DASHBOARD_LOGIN_TOKEN ?? "";
-  const value = sessionFromRequest(request);
-  return Boolean(validLoginToken(secret) && value && isValidSession(value, secret));
 }
 
 function isAllowedOrigin(request: Request): boolean {
@@ -134,10 +123,10 @@ export async function GET(request: Request): Promise<Response> {
 
 export async function POST(request: Request): Promise<Response> {
   const sessionUser = await resolveAuthorizedSession(request);
-  if (!isDashboardRequestAuthorized(request) && !sessionUser) {
+  if (!sessionUser) {
     return errorResponse("login dashboard diperlukan", 401);
   }
-  if (sessionUser && sessionUser.role === "viewer") {
+  if (sessionUser.role === "viewer") {
     return errorResponse(
       "Akses ditolak: Role 'viewer' tidak memiliki izin untuk mengeksekusi aksi mitigasi",
       403,
@@ -148,8 +137,8 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const commandToken = process.env.FLEET_COMMAND_TOKEN;
-  const fleetUrl = process.env.FLEET_API_URL;
-  const commandUrl = fleetUrl ? fleetCommandUrl(fleetUrl) : null;
+  const fleetUrl = process.env.FLEET_API_URL || fleetBaseUrl();
+  const commandUrl = fleetCommandUrl(fleetUrl);
   if (!commandToken || !commandUrl) {
     return errorResponse("command service belum dikonfigurasi", 503);
   }

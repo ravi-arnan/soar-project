@@ -260,9 +260,9 @@ cat <<'EOF'
   6. Firewall: allow 1514/1515 hanya dari subnet endpoint (docs/panduan/DEPLOYMENT.md 7.1).
 
  URL (di server / via Tailscale IP):
-  - n8n (otak):        http://127.0.0.1:5678
-  - Fleet Monitor GUI: http://127.0.0.1:8080   (browser)
-  - Fleet Monitor TUI: python3 scripts/fleet-tui.py --url http://127.0.0.1:8080
+  - n8n (otak):         http://127.0.0.1:5678
+  - SOAR Dashboard WUI: http://127.0.0.1:3000   (browser)
+  - Fleet Monitor TUI:  python3 scripts/fleet-tui.py --url http://127.0.0.1:8080
   - Wazuh Dashboard:   https://127.0.0.1:5601  (self-signed)
 
  Test end-to-end (EICAR):

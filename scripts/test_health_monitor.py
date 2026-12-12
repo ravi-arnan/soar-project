@@ -144,6 +144,17 @@ class TestHealthMonitor(unittest.TestCase):
             status = hm.collect(cfg)
         self.assertTrue(status["llm_key"])
 
+    def test_has_runtime_llm_key_supports_runtime_config_ai_shape(self):
+        import io
+        import json
+        cfg = {"fleet_url": "http://127.0.0.1:8080", "fleet_token": "tok"}
+        payload = json.dumps({"ai": {"api_key": "sk-runtime-primary"}, "threat_intel": {}}).encode()
+        resp = io.BytesIO(payload)
+        resp.__enter__ = lambda s: s
+        resp.__exit__ = lambda s, *a: False
+        with mock.patch.object(hm, "_get", return_value=resp):
+            self.assertTrue(hm._has_runtime_llm_key(cfg))
+
 
 if __name__ == "__main__":
     unittest.main()

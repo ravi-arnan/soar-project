@@ -205,6 +205,20 @@ class TestAgentEnrollment(unittest.TestCase):
             fm._load_enrolled_agents(conn)
         self.assertNotIn("888", fm.FLEET_AGENT_POLL_TOKENS)
 
+    def test_enroll_claim_status_one_time_token_atomic(self):
+        created = fm._enroll_request_create(
+            hostname="host-atomic", os_name="linux", arch="x86_64", ip="10.0.0.55"
+        )
+        req_id = created["request_id"]
+        secret = created["claim_secret"]
+        fm._enroll_request_approve(req_id=req_id, approved_by="admin")
+        first_data, first_code, _ = fm._enroll_claim_status(req_id, secret)
+        second_data, second_code, _ = fm._enroll_claim_status(req_id, secret)
+        self.assertEqual(first_code, 200)
+        self.assertTrue(first_data["poll_token"])
+        self.assertEqual(second_code, 200)
+        self.assertIsNone(second_data["poll_token"])
+
 
 if __name__ == "__main__":
     unittest.main()

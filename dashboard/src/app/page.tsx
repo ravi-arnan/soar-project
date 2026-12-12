@@ -133,7 +133,7 @@ const VALID_VIEWS = new Set([
   'network-map',
   'agents',
   'agent-detail',
-  'deploy-agent',
+  'agent-deployment',
   'settings',
   'api-keys',
   'users',
@@ -191,7 +191,7 @@ function AuthenticatedDashboard({ userRole }: { userRole: 'admin' | 'analyst' | 
   });
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>(() => {
     const st = readUrlParam('stab');
-    return st === 'general' || st === 'keys' || st === 'dynamic-config' ? st : 'general';
+    return st === 'general' || st === 'keys' || st === 'dynamic-config' || st === 'security' ? st : 'general';
   });
 
   useEffect(() => {

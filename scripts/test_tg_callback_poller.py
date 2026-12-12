@@ -16,7 +16,7 @@ SPEC.loader.exec_module(poller)
 
 class TestTgCallbackPoller(unittest.TestCase):
     def setUp(self):
-        poller.ALLOWED_CHAT_IDS = set()
+        poller.ALLOWED_CHAT_IDS = {"222"}
         poller.ALLOWED_USER_IDS = set()
 
     def test_forward_success(self):
@@ -42,8 +42,8 @@ class TestTgCallbackPoller(unittest.TestCase):
 
     def test_process_updates_all_success(self):
         updates = [
-            {"update_id": 101, "callback_query": {"id": "cq1"}},
-            {"update_id": 102, "callback_query": {"id": "cq2"}},
+            {"update_id": 101, "callback_query": {"id": "cq1", "message": {"chat": {"id": 222}}}},
+            {"update_id": 102, "callback_query": {"id": "cq2", "message": {"chat": {"id": 222}}}},
         ]
         with patch.object(poller, "forward", return_value=True) as mock_fwd:
             offset, count, failed = poller.process_updates(updates)
@@ -54,9 +54,9 @@ class TestTgCallbackPoller(unittest.TestCase):
 
     def test_process_updates_stops_and_retains_offset_on_failure(self):
         updates = [
-            {"update_id": 201, "callback_query": {"id": "cq1"}},
-            {"update_id": 202, "callback_query": {"id": "cq2"}},
-            {"update_id": 203, "callback_query": {"id": "cq3"}},
+            {"update_id": 201, "callback_query": {"id": "cq1", "message": {"chat": {"id": 222}}}},
+            {"update_id": 202, "callback_query": {"id": "cq2", "message": {"chat": {"id": 222}}}},
+            {"update_id": 203, "callback_query": {"id": "cq3", "message": {"chat": {"id": 222}}}},
         ]
 
         def side_effect(upd, webhook_url=None):
@@ -72,8 +72,8 @@ class TestTgCallbackPoller(unittest.TestCase):
 
     def test_process_updates_dead_letters_after_max_retries(self):
         updates = [
-            {"update_id": 202, "callback_query": {"id": "cq2"}},
-            {"update_id": 203, "callback_query": {"id": "cq3"}},
+            {"update_id": 202, "callback_query": {"id": "cq2", "message": {"chat": {"id": 222}}}},
+            {"update_id": 203, "callback_query": {"id": "cq3", "message": {"chat": {"id": 222}}}},
         ]
         counts = {}
         with patch.object(poller, "forward", side_effect=lambda u, webhook_url=None: u["update_id"] == 203):
@@ -116,10 +116,29 @@ class TestTgCallbackPoller(unittest.TestCase):
     def test_sanitize_error_redacts_bot_token(self):
         self.assertNotIn("123456:SECRET_ABC", poller._sanitize_error("https://api.telegram.org/bot123456:SECRET_ABC/getUpdates"))
 
+    def test_sender_allowlist_fail_closed_when_empty(self):
+        updates = [
+            {
+                "update_id": 501,
+                "callback_query": {"id": "cq1", "from": {"id": 777}, "message": {"chat": {"id": 222}}},
+            }
+        ]
+        with patch.object(poller, "forward", return_value=True) as mock_fwd:
+            off, cnt, failed = poller.process_updates(
+                updates,
+                failure_counts={},
+                allowed_chats=set(),
+                allowed_users=set(),
+            )
+            self.assertEqual(off, 502)
+            self.assertEqual(cnt, 1)
+            self.assertFalse(failed)
+            self.assertEqual(mock_fwd.call_count, 0)
+
     def test_process_updates_skips_non_callback(self):
         updates = [
             {"update_id": 301, "message": {"text": "hello"}},
-            {"update_id": 302, "callback_query": {"id": "cq1"}},
+            {"update_id": 302, "callback_query": {"id": "cq1", "message": {"chat": {"id": 222}}}},
         ]
         with patch.object(poller, "forward", return_value=True) as mock_fwd:
             offset, count, failed = poller.process_updates(updates)

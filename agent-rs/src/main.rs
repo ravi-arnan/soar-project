@@ -531,15 +531,17 @@ async fn replay_spool_from_path(
     max_batch: usize,
 ) -> usize {
     let lines: Vec<String> = {
-        let _guard = spool_lock().lock().unwrap();
+        let _guard = spool_lock().lock().unwrap_or_else(|e| e.into_inner());
         let Ok(content) = std::fs::read_to_string(spool_path) else {
             return 0;
         };
-        content
+        let collected: Vec<String> = content
             .lines()
             .filter(|l| !l.trim().is_empty())
             .map(|l| l.to_string())
-            .collect()
+            .collect();
+        let _ = std::fs::remove_file(spool_path);
+        collected
     };
     if lines.is_empty() {
         return 0;
@@ -570,11 +572,18 @@ async fn replay_spool_from_path(
         }
     }
 
-    let _guard = spool_lock().lock().unwrap();
-    if remaining.is_empty() {
-        let _ = std::fs::remove_file(spool_path);
-    } else {
-        let _ = std::fs::write(spool_path, format!("{}\n", remaining.join("\n")));
+    if !remaining.is_empty() {
+        let _guard = spool_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut combined = remaining;
+        if let Ok(newer) = std::fs::read_to_string(spool_path) {
+            combined.extend(
+                newer
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| l.to_string()),
+            );
+        }
+        let _ = std::fs::write(spool_path, format!("{}\n", combined.join("\n")));
     }
     replayed
 }
@@ -1890,7 +1899,7 @@ async fn quarantine_server(
                                     ),
                                 }
                             }
-                        } else {
+                        } else if action == "quarantine" {
                             match execute_quarantine_idempotent(&p, &roots) {
                                 Ok(dest) => (
                                     "200 OK",
@@ -1905,6 +1914,11 @@ async fn quarantine_server(
                                     serde_json::json!({"error": msg}).to_string(),
                                 ),
                             }
+                        } else {
+                            (
+                                "400 Bad Request",
+                                serde_json::json!({"error": "aksi tidak dikenal"}).to_string(),
+                            )
                         }
                     }
                     None => (
@@ -2169,7 +2183,10 @@ fn move_file_cross_device(src: &Path, dst: &Path) -> std::io::Result<()> {
             return Err(e);
         }
         std::fs::copy(src, dst)?;
-        std::fs::remove_file(src)?;
+        if let Err(rm_err) = std::fs::remove_file(src) {
+            let _ = std::fs::remove_file(dst);
+            return Err(rm_err);
+        }
         Ok(())
     })
 }
@@ -2451,23 +2468,29 @@ async fn do_scan(
     }
     let _guard = ScanGuard;
     let started = std::time::Instant::now();
-    let (targets, truncated) = collect_scan_targets(root, MAX_SCAN_FILES);
-    let mut files = Vec::with_capacity(targets.len());
-    let mut total_bytes: u64 = 0;
-    for p in &targets {
-        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-        match sha256_file(p) {
-            Ok(h) => {
-                total_bytes += size;
-                files.push(serde_json::json!({
-                    "path": p.to_string_lossy(),
-                    "size": size,
-                    "sha256": h,
-                }));
+    let scan_path = path.to_string();
+    let (files, total_bytes, truncated) = tokio::task::spawn_blocking(move || {
+        let (targets, truncated) = collect_scan_targets(Path::new(&scan_path), MAX_SCAN_FILES);
+        let mut files = Vec::with_capacity(targets.len());
+        let mut total_bytes: u64 = 0;
+        for p in &targets {
+            let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            match sha256_file(p) {
+                Ok(h) => {
+                    total_bytes += size;
+                    files.push(serde_json::json!({
+                        "path": p.to_string_lossy(),
+                        "size": size,
+                        "sha256": h,
+                    }));
+                }
+                Err(e) => warn!(path = %p.display(), error = %e, "scan: gagal hash, skip"),
             }
-            Err(e) => warn!(path = %p.display(), error = %e, "scan: gagal hash, skip"),
         }
-    }
+        (files, total_bytes, truncated)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("scan task panic: {}", e))?;
     let n = files.len();
     let report = serde_json::json!({
         "agent_id": agent_id,

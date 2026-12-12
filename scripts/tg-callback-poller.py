@@ -125,7 +125,7 @@ def is_sender_allowed(update, allowed_chats=None, allowed_users=None):
     chats = ALLOWED_CHAT_IDS if allowed_chats is None else allowed_chats
     users = ALLOWED_USER_IDS if allowed_users is None else allowed_users
     if not chats and not users:
-        return True
+        return False
     cq = update.get("callback_query") or {}
     chat_id = str(((cq.get("message") or {}).get("chat") or {}).get("id", "")).strip()
     user_id = str((cq.get("from") or {}).get("id", "")).strip()

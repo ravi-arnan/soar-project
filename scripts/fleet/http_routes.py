@@ -173,9 +173,10 @@ def handle_get(h, parsed, fm):
             h._unauthorized()
             return
         with _fleet_locks.COMMANDS_LOCK:
+            pop_epoch = time.time()
             cmds = fm.COMMANDS.pop(aid, [])
         if cmds:
-            _fleet_soc.mark_commands_delivered(fm._db, aid, cmds)
+            _fleet_soc.mark_commands_delivered(fm._db, aid, cmds, snapshot_epoch=pop_epoch)
         h._json(200, {"commands": cmds})
         return
     if path == "/api/commands/history":

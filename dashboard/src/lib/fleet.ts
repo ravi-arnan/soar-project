@@ -408,12 +408,22 @@ export function useFleet(pollMs = 5000): UseFleetResult {
           prevHealth.indexer === nextHealth.indexer &&
           prevHealth.misp === nextHealth.misp &&
           prevHealth.alert_log === nextHealth.alert_log &&
+          JSON.stringify(prevHealth.tasks ?? null) === JSON.stringify(nextHealth.tasks ?? null) &&
+          JSON.stringify(prevHealth.container_stats ?? null) === JSON.stringify(nextHealth.container_stats ?? null) &&
           prev.agents.length === data.snapshot.agents.length &&
-          prev.agents.every(
-            (a, idx) =>
-              a.id === data.snapshot.agents[idx]?.id &&
-              a.status === data.snapshot.agents[idx]?.status
-          )
+          prev.agents.every((a, idx) => {
+            const b = data.snapshot.agents[idx];
+            return (
+              b &&
+              a.id === b.id &&
+              a.status === b.status &&
+              a.lastKeepAlive === b.lastKeepAlive &&
+              a.cpu_pct === b.cpu_pct &&
+              a.ram_gb === b.ram_gb &&
+              a.risk?.score === b.risk?.score &&
+              a.risk?.level === b.risk?.level
+            );
+          })
         ) {
           return prev;
         }

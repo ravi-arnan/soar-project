@@ -475,6 +475,9 @@ async function fetchCfUserProfile(cfEmail: string, isBootstrapAdmin: boolean): P
     }
     const data = await res.json();
     if (data && data.user) {
+      if (data.user.active === false) {
+        return null;
+      }
       return {
         username: data.user.username,
         role: data.user.role,

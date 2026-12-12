@@ -191,3 +191,45 @@ test("GET proxies agent command polling with agent bearer token", { concurrency:
   assert.equal(receivedAuth, "Bearer agent-poll-secret");
   assert.deepEqual(body, { commands: [{ id: "cmd-1", action: "scan" }] });
 });
+
+test("POST rejects deactivated or revoked user cookie session even with valid HMAC", { concurrency: false }, async () => {
+  process.env.FLEET_COMMAND_TOKEN = "server-token";
+  process.env.FLEET_API_URL = "http://fleet.test";
+  process.env.DASHBOARD_ALLOWED_ORIGINS = "http://dashboard.test";
+  const userCookie = createSessionToken(loginToken, {
+    username: "revoked_analyst",
+    role: "analyst",
+    email: "revoked@example.com",
+    tokenVersion: 1,
+  });
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("/api/users/lookup")) {
+      return new Response(
+        JSON.stringify({
+          user: {
+            username: "revoked_analyst",
+            role: "analyst",
+            email: "revoked@example.com",
+            active: false,
+            token_version: 1,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error(`unexpected fetch to ${url}`);
+  };
+  const request = new Request("http://dashboard.test/api/commands", {
+    method: "POST",
+    headers: {
+      cookie: `soar_session=${userCookie}`,
+      "content-type": "application/json",
+      origin: "http://dashboard.test",
+    },
+    body: JSON.stringify({ agent_id: "009", action: "scan", target: "/home/ravi/Downloads" }),
+  });
+
+  const response = await POST(request);
+  assert.equal(response.status, 401);
+});

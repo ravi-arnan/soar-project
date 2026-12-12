@@ -155,7 +155,6 @@ services:
       - CLOUDFLARE_ACCESS_APP_ID=${CLOUDFLARE_ACCESS_APP_ID:-}
       - CLOUDFLARE_ACCESS_POLICY_ID=${CLOUDFLARE_ACCESS_POLICY_ID:-}
       - FLEET_EVENTS_DB=/state/events.db
-      - WAZUH_ENABLED=${WAZUH_ENABLED:-true}
       - SOAR_INDEXER_SYNC=${SOAR_INDEXER_SYNC:-auto}
       - WAZUH_INDEXER_URL=${WAZUH_INDEXER_URL:-https://127.0.0.1:9200}
       - WAZUH_INDEXER_USER=${WAZUH_INDEXER_USER:-admin}
@@ -338,6 +337,8 @@ services:
       - Z8_DATA_DIR=/app/data
       - Z8_DB_URL=sqlite:///app/data/soar-flow.db?mode=rwc
       - Z8_JWT_SECRET=${SOAR_FLOW_JWT_SECRET:-${DASHBOARD_LOGIN_TOKEN}}
+      - Z8_CORS_ORIGINS=${SOAR_FLOW_CORS_ORIGINS:-http://localhost:7700,http://127.0.0.1:7700}
+      - Z8_COOKIE_SECURE=${SOAR_FLOW_COOKIE_SECURE:-false}
       - Z8_EGRESS_POLICY=strict
       - Z8_EGRESS_ALLOW=127.0.0.1,localhost,host.docker.internal
       - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Asia/Makassar}

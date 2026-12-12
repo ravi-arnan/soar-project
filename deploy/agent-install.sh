@@ -54,13 +54,15 @@ if [ ! -f "$BIN_SRC" ] && [ -n "$BIN_URL" ] && command -v curl >/dev/null 2>&1; 
     https://*) ;;
     *) echo "[x] BIN_URL wajib memakai HTTPS."; exit 1 ;;
   esac
+  if [ -z "$BIN_SHA256" ]; then
+    echo "[x] BIN_SHA256 wajib diisi bila mengunduh dari BIN_URL."
+    exit 1
+  fi
   TMP_BIN="$(mktemp /tmp/soar-agent.XXXXXX)"
   trap 'rm -f "$TMP_BIN"' EXIT
   echo "      tidak ada di lokal, download dari BIN_URL..."
   curl -fSL -o "$TMP_BIN" "$BIN_URL"
-  if [ -n "$BIN_SHA256" ]; then
-    echo "${BIN_SHA256}  ${TMP_BIN}" | sha256sum -c - || { echo "[x] Verifikasi SHA-256 binary gagal"; exit 1; }
-  fi
+  echo "${BIN_SHA256}  ${TMP_BIN}" | sha256sum -c - || { echo "[x] Verifikasi SHA-256 binary gagal"; exit 1; }
   BIN_SRC="$TMP_BIN"
 fi
 if [ ! -f "$BIN_SRC" ]; then

@@ -4,6 +4,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -228,7 +229,8 @@ def invoke_ai_provider(
         if not effective_key:
             return {"success": False, "provider": prov, "model": model_id or "gemini-2.5-flash", "error": "API Key Google Gemini belum dikonfigurasi"}
         model_id = model_id or "gemini-2.5-flash"
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
+        safe_model = urllib.parse.quote(model_id, safe="")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:generateContent"
         try:
             _fleet_sec.validate_outbound_url(url)
         except ValueError as ve:

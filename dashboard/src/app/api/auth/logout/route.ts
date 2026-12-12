@@ -1,6 +1,6 @@
 import { isHttpsRequest, originAllowed } from "../../../../lib/requestGuard.ts";
 import {
-  clearCachedEmailSession,
+  clearCachedUserSession,
   clearCookieHeader,
   MFA_COOKIE_NAME,
   resolveSessionState,
@@ -21,8 +21,11 @@ export async function POST(request: Request): Promise<Response> {
       request.headers.get("cf-access-jwt-assertion")?.trim(),
   );
 
-  if (state.user?.email) {
-    clearCachedEmailSession(state.user.email);
+  if (state.user) {
+    clearCachedUserSession({
+      email: state.user.email,
+      username: state.user.username,
+    });
   }
   const secure = isHttpsRequest(request);
   const headers = new Headers();

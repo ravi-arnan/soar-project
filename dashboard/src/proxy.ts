@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 const INSTALLER_HOSTS = new Set(['soar-agent.raviarnan.dev']);
 
 const ALLOWED_INSTALLER_API_PATHS = [
+  '/api/config/public',
   '/api/enroll/script',
   '/api/enroll/request',
   '/api/enroll/status',

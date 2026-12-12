@@ -154,6 +154,13 @@ def user_create(db_fn, username, password, role="viewer", email="", name="", has
         existing = conn.execute("SELECT id FROM users WHERE username = ?", (clean_username,)).fetchone()
         if existing:
             raise ValueError(f"Username '{clean_username}' sudah digunakan")
+        if clean_email:
+            existing_email = conn.execute(
+                "SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND email != ''",
+                (clean_email,),
+            ).fetchone()
+            if existing_email:
+                raise ValueError(f"Email '{clean_email}' sudah digunakan")
         conn.execute(
             """INSERT INTO users (id, username, password_hash, role, email, name, created_at, active)
             VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
@@ -210,8 +217,16 @@ def user_update(db_fn, user_id, updates, hash_password_fn=_fleet_sec.hash_passwo
             if active_val != int(row["active"]):
                 revoke_sessions = True
         if "email" in updates:
+            clean_upd_email = str(updates["email"]).strip()[:120]
+            if clean_upd_email:
+                existing_email = conn.execute(
+                    "SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND email != '' AND id != ?",
+                    (clean_upd_email, clean_id),
+                ).fetchone()
+                if existing_email:
+                    raise ValueError(f"Email '{clean_upd_email}' sudah digunakan")
             set_clauses.append("email = ?")
-            params.append(str(updates["email"]).strip()[:120])
+            params.append(clean_upd_email)
         if "name" in updates:
             set_clauses.append("name = ?")
             params.append(str(updates["name"]).strip()[:100])

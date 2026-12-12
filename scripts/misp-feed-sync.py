@@ -268,7 +268,7 @@ def stats(db=DB_PATH, feed_url=FEED_URL):
 
 def _authorized(headers):
     if not API_TOKEN:
-        return True
+        return False
     value = headers.get("Authorization", "")
     if not value.startswith("Bearer "):
         return False

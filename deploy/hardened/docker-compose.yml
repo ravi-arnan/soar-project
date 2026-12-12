@@ -141,10 +141,12 @@ services:
       - ALERT_LOG_URL=http://alert-log:8091
       - FLEET_COMMAND_TOKEN=${FLEET_COMMAND_TOKEN}
       - SOAR_SETTINGS_ENCRYPTION_KEY=${SOAR_SETTINGS_ENCRYPTION_KEY:-}
+      - FLEET_EVENTS_DB=/state/events.db
+      - FLEET_STATE_FILE=/state/fleet-state.json
     volumes:
       - ../../scripts:/scripts:ro
       - ../../state:/state
-      - ../../deploy/bundle:/bundle:ro
+      - ../../deploy/bundle:/deploy/bundle:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: ["python3", "/scripts/fleet-monitor.py"]
@@ -162,6 +164,8 @@ services:
     <<: *default-security
     logging: *default-logging
     mem_limit: 512m
+    ports:
+      - "127.0.0.1:3000:3000"
     env_file: [../../.env]
     environment:
       - FLEET_API_URL=http://fleet-monitor:8080

@@ -122,6 +122,11 @@ class TestMispFeedSync(unittest.TestCase):
                 data = json.load(r)
             self.assertTrue(data["found"])
             self.assertEqual(data["count"], 1)
+
+            self.M.API_TOKEN = ""
+            with self.assertRaises(urllib.error.HTTPError) as ctx_empty:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/lookup?value={SHA}", timeout=5)
+            self.assertEqual(ctx_empty.exception.code, 401)
         finally:
             srv.shutdown()
             srv.server_close()

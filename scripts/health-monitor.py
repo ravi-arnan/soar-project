@@ -80,15 +80,16 @@ def _cfg():
     }
 
 
-def _get(url, headers=None, timeout=15):
+def _get(url, headers=None, timeout=15, insecure=False):
     req = urllib.request.Request(url, headers=headers or {})
-    return urllib.request.urlopen(req, timeout=timeout, context=_INSECURE)
+    ctx = _INSECURE if insecure else None
+    return urllib.request.urlopen(req, timeout=timeout, context=ctx)
 
 
-def check_http(url, headers=None):
+def check_http(url, headers=None, insecure=False):
     """Return True jika endpoint mengembalikan HTTP 2xx."""
     try:
-        with _get(url, headers=headers) as r:
+        with _get(url, headers=headers, insecure=insecure) as r:
             return 200 <= r.status < 300
     except Exception:
         return False
@@ -103,11 +104,13 @@ def check_wazuh_agents(cfg):
         with _get(
             f"{cfg['wazuh_url']}/security/user/authenticate",
             headers={"Authorization": f"Basic {auth}"},
+            insecure=True,
         ) as r:
             token = json.load(r)["data"]["token"]
         with _get(
             f"{cfg['wazuh_url']}/agents?select=id,name,status&limit=500",
             headers={"Authorization": f"Bearer {token}"},
+            insecure=True,
         ) as r:
             agents = json.load(r)["data"]["affected_items"]
     except Exception:
@@ -159,10 +162,13 @@ def _has_runtime_llm_key(cfg):
             timeout=5,
         ) as r:
             data = json.load(r)
-        ai_cfg = data.get("ai_config") or {}
+        ai_cfg = data.get("ai") or data.get("ai_config") or {}
+        for key_field in ("api_key", "fallback_api_key"):
+            if str(ai_cfg.get(key_field) or "").strip():
+                return True
         for slot_name in ("primary", "fallback"):
             slot = ai_cfg.get(slot_name) or {}
-            if str(slot.get("api_key") or "").strip():
+            if isinstance(slot, dict) and str(slot.get("api_key") or "").strip():
                 return True
         for item in ai_cfg.get("saved_keys") or []:
             if isinstance(item, dict) and str(item.get("api_key") or "").strip():

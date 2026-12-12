@@ -331,7 +331,7 @@ TOKEN_DIR="/etc/soar-agent"
 BINARY_PATH="/usr/local/bin/soar-agent"
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "[!] Jalankan updater dengan sudo: curl -sSL ${{SERVER_URL}}/api/enroll/script?os=linux\\&action=update | sudo bash"
+  echo "[!] Jalankan updater dengan sudo: curl -sSL ${{SERVER_URL}}/api/update/script/linux | sudo bash"
   exit 1
 fi
 
@@ -343,7 +343,7 @@ echo "============================================================"
 if [ ! -f "$BINARY_PATH" ] && [ ! -f "${{TOKEN_DIR}}/fleet.token" ]; then
   echo "[!] SOAR Agent belum terpasang di sistem ini."
   echo "    Untuk instalasi baru, jalankan:"
-  echo "    curl -sSL ${{SERVER_URL}}/api/enroll/script?os=linux | sudo bash"
+  echo "    curl -sSL ${{SERVER_URL}}/api/enroll/script/linux | sudo bash"
   exit 1
 fi
 
@@ -457,7 +457,7 @@ BINARY_PATH="/usr/local/bin/soar-agent"
 PLIST_PATH="/Library/LaunchDaemons/io.soar.agent.plist"
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "[!] Jalankan updater dengan sudo: curl -sSL ${{SERVER_URL}}/api/enroll/script?os=macos\\&action=update | sudo bash"
+  echo "[!] Jalankan updater dengan sudo: curl -sSL ${{SERVER_URL}}/api/update/script/macos | sudo bash"
   exit 1
 fi
 
@@ -475,7 +475,7 @@ fi
 if [ ! -f "$BINARY_PATH" ] && [ ! -f "${{TOKEN_DIR}}/fleet.token" ]; then
   echo "[!] SOAR Agent belum terpasang di sistem ini."
   echo "    Untuk instalasi baru, jalankan:"
-  echo "    curl -sSL ${{SERVER_URL}}/api/enroll/script?os=macos | sudo bash"
+  echo "    curl -sSL ${{SERVER_URL}}/api/enroll/script/macos | sudo bash"
   exit 1
 fi
 

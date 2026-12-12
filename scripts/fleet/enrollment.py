@@ -144,13 +144,19 @@ def enroll_claim_status(db_fn, hash_api_key_fn, ts_epoch_fn, req_id, claim_secre
     if req["status"] == "approved" and req.get("poll_token") and not req.get("token_claimed_at"):
         updated_epoch = ts_epoch_fn(req.get("updated_at") or req.get("created_at"))
         if updated_epoch and (time.time() - updated_epoch <= 900):
-            poll_token = req["poll_token"]
             now_iso = datetime.now(WITA).isoformat()
-            with closing(db_fn()) as conn, conn:
-                conn.execute(
-                    "UPDATE agent_enrollment_requests SET poll_token = NULL, token_claimed_at = ? WHERE id = ?",
+            with closing(db_fn()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                cur = conn.execute(
+                    """UPDATE agent_enrollment_requests
+                       SET poll_token = NULL, token_claimed_at = ?
+                       WHERE id = ? AND status = 'approved'
+                         AND poll_token IS NOT NULL AND token_claimed_at IS NULL""",
                     (now_iso, req["id"]),
                 )
+                conn.commit()
+                if cur.rowcount == 1:
+                    poll_token = req["poll_token"]
     agent_name = f"agent-{req.get('hostname')}"
     if req.get("agent_id"):
         try:

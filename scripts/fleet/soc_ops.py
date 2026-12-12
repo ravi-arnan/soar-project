@@ -217,9 +217,10 @@ def persist_queued_command(db_fn, command, ttl_secs=COMMAND_TTL_DEFAULT, now_epo
     return entry
 
 
-def mark_commands_delivered(db_fn, agent_id, drained_cmds, now_epoch=None, now_iso=None):
+def mark_commands_delivered(db_fn, agent_id, drained_cmds, now_epoch=None, now_iso=None, snapshot_epoch=None):
     """Tandai command yang di-drain oleh agent sebagai 'delivered' di SQLite."""
     now_epoch = time.time() if now_epoch is None else float(now_epoch)
+    cutoff_epoch = now_epoch if snapshot_epoch is None else float(snapshot_epoch)
     now_iso = now_iso or _now_wita_iso()
     delivered_ids = [str(c.get("id")) for c in (drained_cmds or []) if c.get("id")]
     try:
@@ -232,21 +233,22 @@ def mark_commands_delivered(db_fn, agent_id, drained_cmds, now_epoch=None, now_i
                        WHERE id = ? AND agent_id = ?""",
                     (now_iso, cid, str(agent_id)),
                 )
-            # Sinkronkan baris 'queued' yatim (misal jika in-memory COMMANDS di-clear saat test)
+            # Sinkronkan baris 'queued' yatim sebelum snapshot_epoch (hindari race dengan command baru)
             if delivered_ids:
                 placeholders = ",".join("?" * len(delivered_ids))
                 conn.execute(
                     f"""UPDATE commands
                         SET status = 'expired', completed_at = ?
-                        WHERE agent_id = ? AND status = 'queued' AND id NOT IN ({placeholders})""",
-                    [now_iso, str(agent_id), *delivered_ids],
+                        WHERE agent_id = ? AND status = 'queued'
+                          AND created_epoch < ? AND id NOT IN ({placeholders})""",
+                    [now_iso, str(agent_id), cutoff_epoch, *delivered_ids],
                 )
             else:
                 conn.execute(
                     """UPDATE commands
                        SET status = 'expired', completed_at = ?
-                       WHERE agent_id = ? AND status = 'queued'""",
-                    (now_iso, str(agent_id)),
+                       WHERE agent_id = ? AND status = 'queued' AND created_epoch < ?""",
+                    (now_iso, str(agent_id), cutoff_epoch),
                 )
     except Exception as exc:
         print(f"mark_commands_delivered error: {exc}", flush=True)
@@ -956,7 +958,7 @@ def compute_agent_risk_map(db_fn, window_days=7):
     try:
         with closing(db_fn()) as conn:
             raw = conn.execute(
-                """SELECT id, agent_id, hash, severity
+                """SELECT id, agent_id, hash, severity, status
                    FROM events
                    WHERE source = 'soar' AND ts >= ? AND agent_id IS NOT NULL AND agent_id != ''""",
                 (since_iso,),
