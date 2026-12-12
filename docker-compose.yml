@@ -341,6 +341,7 @@ services:
       - Z8_EGRESS_POLICY=strict
       - Z8_EGRESS_ALLOW=127.0.0.1,localhost,host.docker.internal
       - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Asia/Makassar}
+      - PUBLIC_SOAR_URL=${PUBLIC_SOAR_URL:-}
       - FLEET_API_URL=http://127.0.0.1:8080
       - MISP_INDEX_URL=http://127.0.0.1:8090
       - ALERT_LOG_URL=http://127.0.0.1:8091
